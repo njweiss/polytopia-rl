@@ -614,8 +614,8 @@ def report_markdown(rep: ExperimentReport) -> str:
 
 
 def _plot_curves(spec, path) -> None:
-    """Per in-training suite-subset condition: each arm's mean win rate over seeds against the step,
-    with a min to max band."""
+    """Per in-training suite-subset condition (self-play runs) or per stage-eval opponent (curriculum
+    runs): each arm's mean win rate over seeds against the step, with a min to max band."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -633,6 +633,11 @@ def _plot_curves(spec, path) -> None:
                         if r.get("type") == "suite":
                             for c, v in r["suite"].items():
                                 rows.setdefault(c, {})[r["global_step"]] = v["win_rate"]
+                        elif "type" not in r:
+                            # Curriculum runs: greedy eval against the current stage's opponents.
+                            for opp, v in r.items():
+                                if isinstance(v, dict) and "win_rate" in v:
+                                    rows.setdefault(f"vs {opp} (stage eval)", {})[r["global_step"]] = v["win_rate"]
             curves.setdefault(arm, {})[seed] = rows
     conditions = sorted({c for per_seed in curves.values() for rows in per_seed.values() for c in rows})
     fig, axes = plt.subplots(1, max(1, len(conditions)), figsize=(6 * max(1, len(conditions)), 4.5), squeeze=False)
