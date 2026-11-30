@@ -36,19 +36,25 @@ All milestones **M1–M23** are merged on `main` (M23 merge commit `09f513a`, 20
 | M19 | v2 units (`Swordsman`, `Catapult`, `Knight`), `Stiff`/`Persist`, v2 bots, text/HTML renderer & CLI `--ruleset v2` | Merged (`4190c8a`); v1 byte-identical |
 | M20 | v2 `PlayerView` & `attack_preview`, 64-ch/33-global obs (37/18 v1 prefix + 6 damage-preview channels), 15 factored `ActionType`s, `Env`/`PyEnv` v2 | Merged (`c966bea`); v1 byte-identical |
 | M21 | `arch="v2"` `PolicyNet` (CoordConv, pre-norm `GroupNorm` + FiLM `ResBlockV2`, separate `move`/`attack` keys + QK `LayerNorm` + 2D `rel_bias`) | Merged (`5898c72`); `arch="v1"` & Rust untouched |
-| M22 | v1→v2 policy transfer (`transfer.py`: prefix warm-start, 3-stage factored KL distillation), `v2_curriculum.json`, `v2_selfplay.json`, `transfer22.json` | Merged (`b575481`); Rust/hashes untouched |
-| M23 | Revised self-play (`pfsp.py`, `compute_gae_segments`, `rollout="stream"`, live two-sided `p_self`, `opponent_forward="auto"`, `selfplay_bots`, cross-arch anchors, win-rate gating, shaping annealing, paired seeds), `v2_selfplay_revised.json`, `selfplay23.json` | Merged (`09f513a`); 0 blocking defects, all 4 review findings fixed |
+| M22 | v1→v2 policy transfer (`transfer.py`: prefix warm-start, 3-stage factored KL distillation), `v2_curriculum.json`, `v2_selfplay.json`, `transfer22.json` | Merged (`b575481`); Rust/hashes untouched. `transfer22`: `distill_v2` best against rush (0.986, not significant), suite saturated (`RL_REPORT.md` M22) |
+| M23 | Revised self-play (`pfsp.py`, `compute_gae_segments`, `rollout="stream"`, live two-sided `p_self`, `opponent_forward="auto"`, `selfplay_bots`, cross-arch anchors, win-rate gating, shaping annealing, paired seeds), `v2_selfplay_revised.json`, `selfplay23.json` | Merged (`09f513a`); 0 blocking defects, all 4 review findings fixed. `selfplay23`: `revised` +90 Elo over `legacy` (p 0.042), 57% faster (`RL_REPORT.md` M23) |
 
 ## Next actions
 
-1. Run the M22 4-arm v2 transfer experiment (`python/experiments/transfer22.json`: `scratch_v1`, `warmstart_v1`, `scratch_v2`, `distill_v2`) on the CUDA machine and record results in `docs/RL_REPORT.md`.
-2. Run the M23 2-arm v2 self-play A/B experiment (`python/experiments/selfplay23.json`: `legacy` vs `revised`) on the CUDA machine and record results in `docs/RL_REPORT.md`.
-3. Optional: run the M16b GPU profile check (`torch.profiler` sync counts on the RTX 4060) and add v2 road/building/monument/lighthouse badges to the HTML viewer (`crates/sim-tools/src/html.rs`).
+1. The training machine has an uncommitted `experiment.py` change (curriculum stage-eval curves in
+   `report_curves.png`) plus `.gitignore` and `pixi.lock` edits: commit or drop them.
+2. Plan the next milestone with the owner. The M22/M23 findings that bear on it: the bot suite is
+   saturated for v2 (use head-to-head Elo), the agents rarely use v2 actions (roads, buildings,
+   monuments, `Destroy` under 3% of actions), and the source of `revised`'s strength gain is not
+   attributed (no ablation).
+3. Optional: run the M16b GPU profile check (`torch.profiler` sync counts on the RTX 4060) and add v2
+   road/building/monument/lighthouse badges to the HTML viewer (`crates/sim-tools/src/html.rs`).
 
 ## Change log
 
 | Date | Change |
 | --- | --- |
+| 2026-11-30 | `transfer22` and `selfplay23` results written up in `RL_REPORT.md`; `SPEC.md` restructured (v2 rules merged into topic sections); `README.md`, `CLAUDE.md` refreshed; `AGENTS.md` symlinked to `CLAUDE.md`. |
 | 2026-11-28 | M23 merged (`09f513a`), `pixi run check` green (742 cargo, 33 + 567 pytest); `/review 23` 0 blocking defects; tests locked at `9ebcf4a`. |
 | 2026-11-28 | M22 merged (`b575481`), `pixi run check` green (742 cargo, 33 + 483 pytest); Q59 to `DECISIONS.md`; tests locked at `f520118`. |
 | 2026-11-27 | M21 merged (`5898c72`), `pixi run check` green (742 cargo, 33 + 455 pytest); Q58 to `DECISIONS.md`; tests locked at `9b2d0bb`. |
