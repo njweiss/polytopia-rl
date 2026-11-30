@@ -1220,3 +1220,135 @@ Round robin of the phase-2 final weights (exploratory): `w64b4`, `w32b4` and `w1
 - **Seed 2 is weak for every size in phase 2** (`elo_vs_ref` 46, 45, 133, -212; the lowest of the three
   seeds for three of four arms): the paired design shares maps and phase-1 seeds, so part of the spread
   is the seed, not the arm.
+
+# Milestone 22: v1→v2 policy transfer (`transfer22`)
+
+`pixi run scripts/experiment.sh run python/experiments/transfer22.json`, then `report`
+(`runs/exp/transfer22/report.md`, `report.json`, `report_curves.png`, `tournament.md` on the training
+machine). Code `1c85359` plus an uncommitted plotting change in `experiment.py` (curriculum stage-eval
+curves), build obs `c15247decc21ae4f`, rules `ed271736a688e86d`. Four arms by three seeds, 10M steps of
+the v2 bot curriculum (`v2_curriculum.json`) from scratch, wall time ~15 h (2026-11-28 14:47 to 11-29
+05:55). Both transfer arms use the M10 v1 curriculum checkpoint (`runs/curriculum_seed1/latest.pt`) as
+their source.
+
+| arm | overrides | question |
+| --- | --- | --- |
+| `scratch_v1` | `arch: "v1"` | baseline: the v1 network on v2 observations |
+| `scratch_v2` | `arch: "v2"` | does the M21 network help on its own? |
+| `warmstart_v1` | `arch: "v1"`, `warm_start_checkpoint` | does copying the v1 prefix weights help? |
+| `distill_v2` | `arch: "v2"`, `teacher_checkpoint`, `distill_coef` 0.1, `distill_steps` 3M | does distilling the v1 policy into the v2 network help? |
+
+Each run's value is the mean over its checkpoints at 9.0M, 9.5M and 10.0M (400-game suite each).
+
+## Primary metrics
+
+| arm | rush_e0 (seeds 1, 2, 3) | mean | sd | economy_e0 mean |
+| --- | --- | --- | --- | --- |
+| scratch_v1 | 0.973, 0.974, 0.969 | 0.972 | 0.003 | 0.998 |
+| scratch_v2 | 0.973, 0.972, 0.969 | 0.971 | 0.002 | 0.999 |
+| warmstart_v1 | 0.972, 0.972, 0.978 | 0.974 | 0.003 | 0.996 |
+| distill_v2 | 0.995, 0.987, 0.978 | 0.986 | 0.009 | 1.000 |
+
+Welch (12 flagged): `distill_v2` is above every other arm on rush_e0 by +1.3 to +1.5 pp, not detected
+(p 0.09-0.11; paired p 0.065-0.20). The only significant results are on economy_e0, where `warmstart_v1`
+sits 0.3 pp below `scratch_v2` (p 0.033) and `distill_v2` (p 0.033); neither survives a 12-test
+Bonferroni correction (0.0042).
+
+## All conditions (arm means)
+
+| metric | scratch_v1 | scratch_v2 | warmstart_v1 | distill_v2 |
+| --- | --- | --- | --- | --- |
+| random_e0 | 1.000 | 0.999 | 1.000 | 1.000 |
+| economy_e0 | 0.998 | 0.999 | 0.996 | 1.000 |
+| economy_e20 | 0.997 | 0.999 | 0.999 | 0.999 |
+| economy_fullobs | 0.987 | 0.995 | 0.978 | 0.999 |
+| rush_e0 | 0.972 | 0.971 | 0.974 | 0.986 |
+| rush_e20 | 0.990 | 0.992 | 0.993 | 0.997 |
+| rush_fullobs | 0.950 | 0.959 | 0.945 | 0.971 |
+| rush_e0_sampled | 0.965 | 0.961 | 0.969 | 0.968 |
+
+Round robin of the final weights (exploratory): `distill_v2` seeds 1 and 2 are 2nd and 3rd (1516, 1533),
+`warmstart_v1` seed 3 is 1st (1538); `distill_v2` seed 3 is second to last (1381). Every network is
+1364-1538, `rush` 818, `economy` 519. Seat 0 wins 55% of round-robin games.
+
+| arm | parameters | training sps |
+| --- | --- | --- |
+| scratch_v1 | 441,281 | 747 |
+| scratch_v2 | 515,046 | 577 |
+| warmstart_v1 | 441,281 | 691 |
+| distill_v2 | 515,046 | 615 |
+
+## What we learned
+
+- **The bot suite is saturated for v2 too.** Every arm wins 99-100% against random and economy and
+  96-99% against rush; the arms differ by at most 1.5 pp on any primary metric. The suite can no longer
+  rank v2 policies; head-to-head play (`elo_vs_init`, round robins) has to carry the comparison.
+- **Distillation is the most consistent arm against rush** (best mean on rush_e0, rush_e20 and
+  rush_fullobs, top of the paired comparisons), without reaching significance at 3 seeds. Seed 3 is
+  weaker on every rush condition and in the round robin, so the effect is not uniform across seeds.
+- **The `arch="v2"` network alone does not help at this budget.** `scratch_v2` matches `scratch_v1` on
+  every metric while training ~23% slower; its gain shows up only with a teacher.
+- **Warm-start gives nothing measurable** over `scratch_v1` and is slightly worse on the economy
+  conditions (-0.2 to -0.9 pp). Copying weights into a network whose new channels start at zero gives
+  a v1 policy that ignores v2 inputs at first; 10M steps of curriculum wash that out.
+- **The agents barely use the v2 features.** Over the last 20 updates of every run, `BuildRoad`,
+  `BuildBuilding`, `Disband` and `Destroy` together are under 0.5% of actions and `BuildMonument` about
+  0.5%. Episodes are short (50-118 actions): the agents win by early capital capture before the v2
+  economy pays off, so this experiment measures v1-style rush defence and attack on the v2 map.
+- **For M23:** start self-play from `distill_v2` seed 1 (`runs/exp/transfer22/distill_v2/seed1/ckpt_final.pt`).
+
+# Milestone 23: revised self-play (`selfplay23`)
+
+`pixi run scripts/experiment.sh run python/experiments/selfplay23.json`, then `report`
+(`runs/exp/selfplay23/report.md`, `report.json`, `report_curves.png`, `tournament.md` on the training
+machine). Same code and build hashes as M22. Two arms by three seeds, 10M steps each, all warm-started
+from the M22 `distill_v2` seed 1 final weights (`init`), base config `v2_selfplay.json`. Wall time
+~13 h (2026-11-29 11:42 to 11-30 00:47): `legacy` ~8 h, then `revised` ~5 h.
+
+| arm | overrides | question |
+| --- | --- | --- |
+| `legacy` | none (`v2_selfplay.json`: snapshot pool, `p_bot` 0.4, `p_latest` 0.5, `rollout="interleaved"`, `opponent_forward="per_snapshot"`) | baseline |
+| `revised` | `rollout="stream"`, `opponent_forward="auto"`, `p_bot` 0.25, `p_self` 0.35, `p_latest` 0.25, PFSP `"hard"` (power 2), `selfplay_bots` (rush_e0, rush_e20, economy_e0), win-rate-gated snapshots (0.55 over ≥20 games, forced every 2M steps), shaping annealed to 0 over 5M, paired seeds | does the M23 self-play beat the legacy pool? |
+
+Each run's value is the mean over its checkpoints at 8.0M, 9.0M and 10.0M (400-game suite each;
+`elo_vs_init` from 200 head-to-head games against `init` each).
+
+## Primary metrics
+
+| arm | rush_e0 (seeds 1, 2, 3) | mean | sd | elo_vs_init (seeds 1, 2, 3) | mean | sd |
+| --- | --- | --- | --- | --- | --- | --- |
+| legacy | 0.983, 0.956, 0.983 | 0.974 | 0.016 | 153, 140, 77 | 124 | 41 |
+| revised | 0.975, 0.984, 0.980 | 0.980 | 0.005 | 195, 239, 206 | 213 | 23 |
+
+Welch (2 flagged): `revised` is +90 Elo above `legacy` on `elo_vs_init` (t 3.34, df 3.1, p 0.042,
+significant; paired t p 0.072); rush_e0 +0.6 pp, not detected (p 0.61). Every other suite condition is
+within 0.7 pp (random and economy 0.996-1.000, rush_e20 0.993-0.994, rush_fullobs 0.955-0.957,
+rush_e0_sampled 0.968-0.975).
+
+Round robin of the final weights (exploratory): the three `revised` runs are the top three (1614-1636),
+above every `legacy` run (1544-1605); `init` 1419, `rush` 848. `revised` scores 0.77-0.85 head to head
+against `init`, `legacy` 0.59-0.74.
+
+| arm | training sps (seeds 1, 2, 3) | mean | mean episode length (last 20 updates) |
+| --- | --- | --- | --- |
+| legacy | 399, 411, 399 | 403 | 181-254 actions |
+| revised | 636, 629, 632 | 632 | 291-380 actions |
+
+## What we learned
+
+- **Revised self-play is stronger against networks and faster.** +90 Elo against the shared starting
+  point (~0.62 expected score of `revised` against `legacy` at those ratings), a clean separation in the
+  round robin, and a 3x smaller seed spread, at 57% more steps per second from the barrier-free stream
+  rollout. One significant test of two at 3 seeds, but every seed and the round robin point the same way.
+- **Against bots nothing moves.** Both arms keep the M22 starting level (rush_e0 0.97-0.98); the suite
+  is saturated, so `elo_vs_init` and round robins are the measures that matter from here.
+- **Which part of the package helps is untested.** `revised` changes the rollout, the opponent mix,
+  PFSP, gating and shaping at once; the speed gain is the stream rollout, but the strength gain could
+  come from any of them. An ablation (e.g. `revised` without shaping annealing, or without PFSP) would
+  attribute it.
+- **Self-play games run longer and use slightly more v2 actions** (episodes 181-380 actions against
+  50-118 in M22; `BuildRoad`/`BuildBuilding`/`BuildMonument` 0.3-3% of actions, `Destroy` still 0).
+  Longer games against stronger opponents leave room for the economy, but roads, buildings and
+  monuments are still a small part of play.
+- **Recommended v2 path:** v2 curriculum with v1→v2 distillation (`distill_v2`), then revised
+  self-play (`v2_selfplay_revised.json`).

@@ -6,7 +6,10 @@ correctness and clarity beat cleverness. Optimize only after profiling.
 
 ## Source of truth
 - `docs/SPEC.md` is the rulebook. The owner writes or approves every rule.
-- `docs/MILESTONE_N.md` is your current assignment. Do that milestone only.
+- The milestone brief you are given (`docs/MILESTONE_N.md`) is your assignment. Do that milestone
+  only. Earlier briefs are history; where one disagrees with `docs/SPEC.md`, the spec wins.
+- `docs/STATUS.md` says which milestones are merged and what comes next. With no milestone in
+  progress, do only the task you were asked for.
 - Tests in `crates/*/tests/` and `python/tests/rl/` were written first and encode the spec.
   **Never edit an expected value, delete a test, or add `#[ignore]` to get green.** If a test
   looks wrong, stop and record it in `docs/QUESTIONS.md`.
@@ -33,6 +36,16 @@ Run it as `pixi run check` so the Python tests run too: pixi is the owner-approv
 environment manager (`docs/DECISIONS.md` Q17). Then report: what you built, any open questions
 or uncertainties (with `QUESTIONS.md` entry numbers), and the exact test output summary. Do not
 claim done without running it.
+
+## Documentation
+- Docs and comments describe current behavior only: no "for now", "deferred", "not implemented",
+  "future work", "closed on", or milestone-history notes in `SPEC.md`, `README.md`, or code.
+- Don't document rejected alternatives unless a non-obvious constraint would tempt someone to undo
+  the choice (e.g. mirrored maps leak information under fog).
+- Where things go: rules in `docs/SPEC.md` (each rule once, in its topic section, with v2
+  differences marked "Under v2"); answered questions as one line in `docs/DECISIONS.md` and merged
+  into the spec; training and experiment results in `docs/RL_REPORT.md`; state, test counts, hashes,
+  and next actions in `docs/STATUS.md`.
 
 ## Layout
 - `crates/sim-core`: the simulator library (no Python, no I/O beyond embedded data).

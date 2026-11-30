@@ -5,16 +5,19 @@ with Python bindings and a PPO agent trained against scripted bots and through s
 
 ## Status
 
-- **Game v1** (reduced 9-tech, 4-unit ruleset) is complete; PPO and self-play results are in
-  [`docs/RL_REPORT.md`](docs/RL_REPORT.md).
-- **Game v2** (`ruleset = v2`) is complete through Milestone 23: 7 additional land technologies,
-  3 new units (`Swordsman`, `Catapult`, `Knight`) with `Stiff`/`Persist`, roads and city connections,
-  economy buildings (`Sawmill`, `Windmill`, `Forge`, `Market`), `BurnForest`/`Disband`/`Destroy`,
-  monuments, lighthouses, a 6-channel damage preview observation, an `arch="v2"` policy network,
-  v1→v2 policy transfer (prefix warm-start & distillation), and revised self-play (PFSP, live
-  two-sided self-play, stream rollouts, anchors, win-rate gating, shaping annealing, paired seeds).
-  v1 remains byte-identical.
-- Current state, test counts, hashes, and next steps are tracked in [`docs/STATUS.md`](docs/STATUS.md).
+- **Game v1:** a reduced ruleset with 9 technologies and 4 trainable units. A PPO agent trained on a bot
+  curriculum and then self-play beats the scripted bots 97–100% of the time.
+- **Game v2** (`ruleset = v2`): v1 plus 7 land technologies, 3 units (`Swordsman`, `Catapult`,
+  `Knight`) with `Stiff`/`Persist`, roads and city connections, economy buildings, `BurnForest`,
+  `Disband`, `Destroy`, monuments, corner lighthouses, and a 6-channel damage-preview observation.
+  v2 leaves every v1 rule, replay, and hash unchanged.
+- **v2 training results** (`docs/RL_REPORT.md`, M22–M23): distilling the v1 policy into the
+  `arch="v2"` network gives the most consistent bot-curriculum result (rush_e0 0.986 against 0.971–0.974
+  for the other arms; not significant at 3 seeds). Revised self-play from that checkpoint gains
+  +90 Elo over the legacy snapshot pool (p 0.04) and runs 57% faster. Every arm wins 97–100% of
+  greedy games against each bot, so the bot suite no longer separates v2 policies; head-to-head Elo
+  does.
+- Test counts, hashes, and next steps: [`docs/STATUS.md`](docs/STATUS.md).
 
 ## Layout
 
@@ -64,36 +67,43 @@ cargo run --release -p sim-tools --bin polytopia -- tournament --bots random,rus
 
 ### Training, Evaluation, and Experiments
 
-Run inside the pixi environment (outputs go to `runs/`):
+Run inside the pixi environment (outputs go to `runs/`).
+
+The v2 training path is a bot curriculum with v1→v2 distillation, then revised self-play:
 
 ```sh
-# Curriculum PPO against bots (v1 or v2 with arch="v2")
-pixi run scripts/train.sh python/configs/curriculum.json
-pixi run scripts/train.sh python/configs/v2_curriculum.json
+# 1. v2 bot curriculum, distilling from a trained v1 checkpoint
+pixi run scripts/train.sh python/configs/v2_curriculum.json \
+  teacher_checkpoint=runs/<v1_run>/latest.pt distill_coef=0.1 distill_steps=3000000
 
-# Self-play (v1 legacy pool, or v2 revised PFSP + live two-sided stream self-play)
-pixi run scripts/selfplay.sh python/configs/selfplay.json
+# 2. Revised self-play (PFSP, live two-sided self-play, stream rollouts) from step 1
 pixi run scripts/selfplay.sh python/configs/v2_selfplay_revised.json --init-checkpoint runs/<run>/ckpt_final.pt
+```
+
+v1 training, the legacy snapshot-pool self-play (`selfplay.json`, `v2_selfplay.json`), and prefix
+warm-start (`warm_start_checkpoint=...`) remain available:
+
+```sh
+pixi run scripts/train.sh python/configs/curriculum.json
+pixi run scripts/selfplay.sh python/configs/selfplay.json
 
 # Evaluation suite and pool tournament
 pixi run scripts/suite.sh runs/<run>/latest.pt
 pixi run scripts/tournament.sh runs/<run>
 
 # Multi-seed experiments (arms x seeds)
-pixi run scripts/experiment.sh run python/experiments/smoke.json
 pixi run scripts/experiment.sh run python/experiments/transfer22.json
-pixi run scripts/experiment.sh run python/experiments/selfplay23.json
 pixi run scripts/experiment.sh report python/experiments/transfer22.json
 ```
 
 Any config field can be overridden on the command line as `key=value` (e.g., `arch=v2`,
-`warm_start_checkpoint=...`, `teacher_checkpoint=... distill_coef=0.1`).
+`shaping_weight=0.0`).
 
 ## Documentation
 
 - [`docs/SPEC.md`](docs/SPEC.md): single authoritative rulebook for game v1 and v2.
 - [`docs/STATUS.md`](docs/STATUS.md): current state, hashes, test counts, and next actions.
-- [`docs/RL_REPORT.md`](docs/RL_REPORT.md): empirical training and experiment results.
+- [`docs/RL_REPORT.md`](docs/RL_REPORT.md): training runs and multi-seed experiment results (M10–M23).
 - [`docs/DECISIONS.md`](docs/DECISIONS.md), [`docs/QUESTIONS.md`](docs/QUESTIONS.md): answered decisions (Q1–Q59) and open agent questions.
 - [`docs/WORKFLOW.md`](docs/WORKFLOW.md), [`docs/ORCHESTRATOR.md`](docs/ORCHESTRATOR.md), [`CLAUDE.md`](CLAUDE.md): agent workflow and coding rules.
 - `docs/MILESTONE_N.md`: per-milestone briefs (M1–M23).
