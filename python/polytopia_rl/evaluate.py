@@ -128,7 +128,7 @@ def evaluate(policy_fn, opponent: str, seeds: int, env_kwargs: dict, greedy: boo
     )
 
 
-def net_policy(net, generator=None, device="cpu"):
+def net_policy(net, generator=None, device="cpu", action_filter=None):
     """`policy_fn` for a `PolicyNet`: argmax of every masked head when greedy, else sampled with
     `generator`."""
     if generator is None:
@@ -138,15 +138,19 @@ def net_policy(net, generator=None, device="cpu"):
         board, glob = env.observation()
         n = board.shape[1] * board.shape[2]
 
-        def masks_fn(stage, actors=None, kinds=None):
-            if stage == "actor":
-                return env.actor_mask()[None]
-            if stage == "kind":
-                return env.kind_mask(int(actors[0]))[None]
-            m = np.zeros((1, n), dtype=bool)
-            xm = env.arg_mask(int(actors[0]), int(kinds[0]))
-            m[0, : xm.size] = xm
-            return m
+        if action_filter is not None:
+            masks_fn = action_filter.filter_single(env)
+        else:
+
+            def masks_fn(stage, actors=None, kinds=None):
+                if stage == "actor":
+                    return env.actor_mask()[None]
+                if stage == "kind":
+                    return env.kind_mask(int(actors[0]))[None]
+                m = np.zeros((1, n), dtype=bool)
+                xm = env.arg_mask(int(actors[0]), int(kinds[0]))
+                m[0, : xm.size] = xm
+                return m
 
         with torch.inference_mode():
             feats = net.trunk(torch.from_numpy(board)[None].to(device), torch.from_numpy(glob)[None].to(device))
@@ -158,6 +162,7 @@ def net_policy(net, generator=None, device="cpu"):
 
 def main(argv: list[str] | None = None) -> None:
     from polytopia_rl.checkpoint import describe, load_net
+    from polytopia_rl.masking import ActionFilter
     from polytopia_rl.selfplay import net_batch_policy
     from polytopia_rl.train import resolve_device
 
@@ -169,15 +174,16 @@ def main(argv: list[str] | None = None) -> None:
     device = resolve_device("auto")
     net, ck = load_net(a.checkpoint, device)
     cfg = ck.cfg
+    af = ActionFilter.from_config(cfg, ck.spec)
     print(describe(a.checkpoint, ck), flush=True)
     for opponent in a.opponents.split(","):
         res = evaluate(
-            net_policy(net, device=device),
+            net_policy(net, device=device, action_filter=af),
             opponent,
             a.seeds,
             env_kwargs_of(cfg),
             greedy=True,
-            batch_fn=net_batch_policy(net, torch.Generator().manual_seed(0), greedy=True, device=device),
+            batch_fn=net_batch_policy(net, torch.Generator().manual_seed(0), greedy=True, device=device, action_filter=af),
         )
         print(
             f"{opponent:8s} games {res.games}  W-L-D {res.wins}-{res.losses}-{res.draws}  "

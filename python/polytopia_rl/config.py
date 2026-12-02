@@ -6,7 +6,14 @@ import dataclasses
 import json
 from dataclasses import dataclass, field
 
+from polytopia_rl.masking import REWARD_PAIRS
 from polytopia_rl.pfsp import parse_bot_specs
+
+_TRAINABLE_UNITS = {
+    "v1": frozenset({"warrior", "rider", "archer", "defender"}),
+    "v2": frozenset({"warrior", "rider", "archer", "defender", "swordsman", "catapult", "knight"}),
+}
+_ALL_REWARDS = frozenset(r for pair in REWARD_PAIRS for r in pair)
 
 
 def _default_stages() -> list[dict]:
@@ -95,6 +102,10 @@ class PPOConfig:
     shaping_anneal_steps: int | None = None
     shaping_end: float = 0.0
     paired_seeds: bool = False
+    # Turn-boundary GAE and specialist action masking (docs/MILESTONE_24).
+    discount_mode: str = "action"
+    mask_train_units: list[str] = field(default_factory=list)
+    mask_rewards: list[str] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), indent=2)
@@ -107,8 +118,9 @@ class PPOConfig:
         than "stacked" / "per_snapshot" / "auto", invalid self-play probabilities (`p_bot`,
         `p_self`, `p_latest`, `p_bot + p_self > 1`, or `p_self > 0` without `rollout="stream"`),
         invalid PFSP / bot-spec / anchor / snapshot-gating / shaping-annealing settings, negative
-        `distill_coef` or `distill_steps`, `distill_coef > 0` without `teacher_checkpoint`, or
-        non-positive `distill_temp` raises `ValueError`."""
+        `distill_coef` or `distill_steps`, `distill_coef > 0` without `teacher_checkpoint`,
+        non-positive `distill_temp`, a `discount_mode` other than "action" / "turn", or invalid
+        `mask_train_units` / `mask_rewards` raises `ValueError`."""
         data = json.loads(text)
         _check_keys(data)
         cfg = cls(**data)
@@ -162,6 +174,29 @@ class PPOConfig:
             raise ValueError(f"distill_steps {cfg.distill_steps} must be >= 0 or None")
         if cfg.distill_temp <= 0.0:
             raise ValueError(f"distill_temp {cfg.distill_temp} must be > 0")
+        if not isinstance(cfg.discount_mode, str) or cfg.discount_mode not in ("action", "turn"):
+            raise ValueError(f"discount_mode {cfg.discount_mode!r} is not 'action' or 'turn'")
+        trainable = _TRAINABLE_UNITS[cfg.ruleset]
+        if not isinstance(cfg.mask_train_units, list) or any(not isinstance(u, str) for u in cfg.mask_train_units):
+            raise ValueError("mask_train_units must be a list of strings")
+        if len(set(cfg.mask_train_units)) != len(cfg.mask_train_units):
+            raise ValueError("mask_train_units must not contain duplicates")
+        bad_units = sorted(set(cfg.mask_train_units) - trainable)
+        if bad_units:
+            raise ValueError(f"unknown or untrainable units for ruleset {cfg.ruleset!r}: {bad_units}")
+        if len(cfg.mask_train_units) >= len(trainable):
+            raise ValueError("mask_train_units cannot mask all trainable units")
+        if not isinstance(cfg.mask_rewards, list) or any(not isinstance(r, str) for r in cfg.mask_rewards):
+            raise ValueError("mask_rewards must be a list of strings")
+        if len(set(cfg.mask_rewards)) != len(cfg.mask_rewards):
+            raise ValueError("mask_rewards must not contain duplicates")
+        bad_rewards = sorted(set(cfg.mask_rewards) - _ALL_REWARDS)
+        if bad_rewards:
+            raise ValueError(f"unknown rewards in mask_rewards: {bad_rewards}")
+        masked_reward_set = set(cfg.mask_rewards)
+        for a, b in REWARD_PAIRS:
+            if a in masked_reward_set and b in masked_reward_set:
+                raise ValueError(f"mask_rewards cannot mask both options of reward pair ({a!r}, {b!r})")
         return cfg
 
 
