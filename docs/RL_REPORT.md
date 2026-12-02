@@ -1291,10 +1291,11 @@ Round robin of the final weights (exploratory): `distill_v2` seeds 1 and 2 are 2
 - **Warm-start gives nothing measurable** over `scratch_v1` and is slightly worse on the economy
   conditions (-0.2 to -0.9 pp). Copying weights into a network whose new channels start at zero gives
   a v1 policy that ignores v2 inputs at first; 10M steps of curriculum wash that out.
-- **The agents barely use the v2 features.** Over the last 20 updates of every run, `BuildRoad`,
-  `BuildBuilding`, `Disband` and `Destroy` together are under 0.5% of actions and `BuildMonument` about
-  0.5%. Episodes are short (50-118 actions): the agents win by early capital capture before the v2
-  economy pays off, so this experiment measures v1-style rush defence and attack on the v2 map.
+- **Per-game telemetry & v2 counterfactual (2026-12-01, `polytopia_rl.telemetry`, 100 mirror seeds = 200 player-games greedy; counterfactual 100 seeds side-swapped = 200 games):**
+  - Both `scratch_v2` seed 1 and `distill_v2` seed 1 beat their own v1-only masked copy decisively: `scratch_v2` **+73.7 Elo** (`121-79-0`, 60.5%, CI `[0.536, 0.670]`), `distill_v2` **+138.2 Elo** (`138-62-0`, 69.0%, CI `[0.623, 0.750]`).
+  - That Elo comes almost entirely from **monuments** (`gate_of_power` 84–87%, `park_of_fortune` 27–37%, `eye_of_god` 28–33%, placed 99–100% once unlocked) and light v2 economy (`forge` 12% in `scratch_v2`, `burn_forest` 14.5% in `distill_v2`), while military play is **~95% Warriors** (`28.0–28.5` Warriors/game, `0.25–2.17` Riders, `0.00` Swordsmen, `0.00` Knights, `0.00–0.01` Catapults).
+  - `free_spirit` is researched `0.0%` (so `chivalry` is available `0.0%`), and `roads` only at turn 25–26 (`4.5–8.5%`, `0.00–0.03` connected cities).
+  - City rewards: both favor `explorer` (`1.77–2.04/g`) over `workshop` (`0.01–0.14/g`) under `shaping_weight = 1.0`. At level 5+, `scratch_v2` picks `park` (`0.56/g`, 27%) and `0.00` `super_unit` (Giants); `distill_v2` retains `0.35` `super_unit`/g (26%) alongside `0.39` `park`/g from the v1 teacher.
 - **For M23:** start self-play from `distill_v2` seed 1 (`runs/exp/transfer22/distill_v2/seed1/ckpt_final.pt`).
 
 # Milestone 23: revised self-play (`selfplay23`)
@@ -1346,9 +1347,17 @@ against `init`, `legacy` 0.59-0.74.
   PFSP, gating and shaping at once; the speed gain is the stream rollout, but the strength gain could
   come from any of them. An ablation (e.g. `revised` without shaping annealing, or without PFSP) would
   attribute it.
-- **Self-play games run longer and use slightly more v2 actions** (episodes 181-380 actions against
-  50-118 in M22; `BuildRoad`/`BuildBuilding`/`BuildMonument` 0.3-3% of actions, `Destroy` still 0).
-  Longer games against stronger opponents leave room for the economy, but roads, buildings and
-  monuments are still a small part of play.
+- **Per-game telemetry & v2 counterfactual (2026-12-01, `polytopia_rl.telemetry`, 100 mirror seeds = 200 player-games greedy; `revised_s1_sampled` 50 seeds; counterfactual 200 games side-swapped):**
+
+| run | mean turn | `warrior` / `rider` /g | `sword` / `cat` / `knight` | `smith` / `math` % | `roads` / `free_sp` % | `forge` / `saw` % | `work` / `expl` /g | `park` / `super_unit` /g | CF `full_v2` vs `v1_only` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `legacy` s1 | 17.9 | 33.3 / 0.31 | 0.00 / 0.24 / 0.00 | 8.5 / 4.0 | 4.5 / 0.0 | 8.0 / 4.0 | 0.40 / 2.87 | 0.56 / 0.00 | +70.1 Elo (`120-80`, 60.0%) |
+| `revised` s1 | 18.3 | 34.6 / 0.56 | 0.00 / 0.00 / 0.00 | 25.0 / 12.0 | 1.0 / 0.0 | 23.0 / 12.0 | 3.33 / 0.09 | 0.36 / 0.00 | +38.2 Elo (`111-89`, 55.5%) |
+| `revised` s1 (samp) | 20.8 | 39.9 / 0.68 | 0.03 / 0.06 / 0.00 | 50.0 / 30.0 | 4.0 / 0.0 | 44.0 / 30.0 | 3.45 / 0.14 | 0.71 / 0.00 | +62.6 Elo (`59-41`, 59.0%) |
+| `revised` s2 | 21.1 | 43.2 / 0.92 | 0.00 / 0.00 / 0.00 | 38.0 / 16.0 | 6.0 / 0.0 | 35.0 / 15.0 | 3.71 / 0.17 | 0.49 / 0.005 | +70.1 Elo (`120-80`, 60.0%) |
+
+  - **v2 economy is active and adds +38 to +70 Elo:** monuments are unlocked in 76–94% of games and placed 98–100% of the time; `revised` actively techs `smithery` (25–50%) and `mathematics` (12–30%) to build **Forges** (23–44%) and **Sawmills** (12–30%).
+  - **Both arms collapsed to ~97% Warrior spam and 0% Giants/Knights:** `33–43` Warriors/game vs `0.00` Swordsmen, `0.00` Knights, `0.00` Defenders, and `0.00–0.24` Catapults (even when `smithery`/`mathematics` are unlocked). `free_spirit` is researched `0.0%` across all runs (so `chivalry` is never available and no Knight is ever trained); `roads` is only clicked late at turn 25–28 (`1–6%`, `max connected cities` 0.01–0.08, `market` `0.0%`).
+  - **Score shaping explains both `Explorer` and `Park`-over-`SuperUnit` collapse:** `legacy` (`shaping_weight = 1.0`) picks `explorer` (`2.87/g`, `3.50/4` lighthouses, 70% `eye_of_god`) and 100% `park` (`0.56/g`, `0.00` `super_unit`). Annealing shaping to `0` in `revised` flipped level-2 rewards to `workshop` (`3.33–3.71/g`), driving much of the +90 Elo gain, but level-5+ rewards are ~10× rarer so `super_unit` (inherited at `0.35/g` from `distill_v2`) had already collapsed to `0.00` under `park`'s +250 immediate score bonus before shaping reached `0` at 5M steps.
 - **Recommended v2 path:** v2 curriculum with v1→v2 distillation (`distill_v2`), then revised
   self-play (`v2_selfplay_revised.json`).
