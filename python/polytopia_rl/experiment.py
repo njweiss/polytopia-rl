@@ -263,12 +263,14 @@ class _Evaluator:
         import torch
 
         from polytopia_rl.checkpoint import load_net
+        from polytopia_rl.masking import ActionFilter
         from polytopia_rl.selfplay import net_batch_policy
         from polytopia_rl.tournament import Player
 
         device = self._device()
         net, ck = load_net(path, device)
-        return Player(name, batch_fn=net_batch_policy(net, torch.Generator(), greedy=True, device=device)), net, ck
+        af = ActionFilter.from_config(ck.cfg, ck.spec)
+        return Player(name, batch_fn=net_batch_policy(net, torch.Generator(), greedy=True, device=device, action_filter=af)), net, ck
 
     def opponent_player(self):
         if self._opponent is None:
@@ -280,6 +282,7 @@ class _Evaluator:
         import torch
 
         from polytopia_rl.evaluate import net_policy
+        from polytopia_rl.masking import ActionFilter
         from polytopia_rl.selfplay import net_batch_policy
         from polytopia_rl.suite import DEFAULT_SUITE, run_suite, suite_markdown, suite_to_json
         from polytopia_rl.tournament import play_pair
@@ -296,15 +299,16 @@ class _Evaluator:
                 continue
             player, net, ck = self._player(f"{arm}_seed{seed}", path)
             env_kwargs = env_kwargs_of(ck.cfg)
+            af = ActionFilter.from_config(ck.cfg, ck.spec)
             if not os.path.exists(os.path.join(suite_dir, "suite.json")):
                 print(f"suite {path} ({spec.suite_seeds} seeds)", flush=True)
                 res = run_suite(
-                    net_policy(net, device=device),
+                    net_policy(net, device=device, action_filter=af),
                     DEFAULT_SUITE,
                     spec.suite_seeds,
                     env_kwargs,
                     step=ck.global_step,
-                    make_batch_fn=lambda greedy: net_batch_policy(net, torch.Generator().manual_seed(0), greedy=greedy, device=device),
+                    make_batch_fn=lambda greedy: net_batch_policy(net, torch.Generator().manual_seed(0), greedy=greedy, device=device, action_filter=af),
                 )
                 os.makedirs(suite_dir, exist_ok=True)
                 with open(os.path.join(suite_dir, "suite.md"), "w") as f:

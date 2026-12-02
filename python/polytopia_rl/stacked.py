@@ -71,7 +71,7 @@ class StackedSnapshots:
         return self._rows[name]
 
 
-def stacked_batch_policy(stack: StackedSnapshots, generator, greedy: bool = False) -> Callable:
+def stacked_batch_policy(stack: StackedSnapshots, generator, greedy: bool = False, action_filter=None) -> Callable:
     """`policy(groups)`, `groups` a list of `(entry_name, envs)`: one list of actions per group,
     aligned with that group's envs, from one vmapped call per stage over all groups. The policy has
     a `sync(entries)` attribute that forwards to `stack.sync`."""
@@ -107,7 +107,8 @@ def stacked_batch_policy(stack: StackedSnapshots, generator, greedy: bool = Fals
         obs = [env.observation() for env in envs]
         board = torch.from_numpy(np.stack([b for b, _ in obs])).to(device)
         glob = torch.from_numpy(np.stack([g for _, g in obs])).to(device)
-        masks_fn = env_masks_fn(envs, board.shape[2] * board.shape[3])
+        num_tiles = board.shape[2] * board.shape[3]
+        masks_fn = env_masks_fn(envs, num_tiles) if action_filter is None else action_filter.wrap_masks_fn(envs, num_tiles)
 
         def fetch(*a):
             return torch.as_tensor(masks_fn(*a), dtype=torch.bool, device=device)

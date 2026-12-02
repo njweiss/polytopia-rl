@@ -168,6 +168,7 @@ def main(argv: list[str] | None = None) -> None:
 
     from polytopia_rl.checkpoint import describe, load_net
     from polytopia_rl.evaluate import net_policy
+    from polytopia_rl.masking import ActionFilter
     from polytopia_rl.selfplay import net_batch_policy
     from polytopia_rl.train import resolve_device
     from polytopia_rl.vec_env import env_kwargs_of
@@ -194,13 +195,14 @@ def main(argv: list[str] | None = None) -> None:
     device = resolve_device("auto")
     net, ck = load_net(a.checkpoint, device, strict_obs=not a.allow_obs_mismatch)
     print(describe(a.checkpoint, ck), flush=True)
+    af = ActionFilter.from_config(ck.cfg, ck.spec)
     res = run_suite(
-        net_policy(net, device=device),
+        net_policy(net, device=device, action_filter=af),
         DEFAULT_SUITE,
         a.seeds,
         env_kwargs_of(ck.cfg),
         step=ck.global_step,
-        make_batch_fn=lambda greedy: net_batch_policy(net, torch.Generator().manual_seed(0), greedy=greedy, device=device),
+        make_batch_fn=lambda greedy: net_batch_policy(net, torch.Generator().manual_seed(0), greedy=greedy, device=device, action_filter=af),
     )
     md = suite_markdown(res)
     print(md, end="")

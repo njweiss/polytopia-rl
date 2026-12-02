@@ -57,6 +57,10 @@ def _opp_name(opp) -> str:
     return opp
 
 
+def _is_non_stackable(entry: Entry) -> bool:
+    return entry.pinned or entry.net_template is not None or entry.action_filter is not None
+
+
 @dataclass
 class Transition:
     """A learner transition completed during `SelfPlayVecEnv.tick` (docs/MILESTONE_13 "Ticks")."""
@@ -77,6 +81,7 @@ class Entry:
     name: str  # f"snap_{step}" or f"anchor_{i}"
     pinned: bool = False
     net_template: Any | None = None
+    action_filter: Any | None = None
 
 
 class SnapshotPool:
@@ -98,6 +103,7 @@ class SnapshotPool:
         pinned: bool = False,
         name: str | None = None,
         net_template=None,
+        action_filter=None,
     ) -> Entry:
         """Append a deep copy of `model_state` (later changes to the learner do not reach it)."""
         entry_name = name if name is not None else f"snap_{step}"
@@ -107,6 +113,7 @@ class SnapshotPool:
             entry_name,
             pinned=pinned,
             net_template=net_template,
+            action_filter=action_filter,
         )
         self.entries.append(entry)
         while sum(1 for e in self.entries if not e.pinned) > self.pool_max:
@@ -180,7 +187,7 @@ def draw_opponent(
     return pool.sample(rng, tracker=tracker, pfsp_mode=pfsp_mode, pfsp_power=pfsp_power)
 
 
-def net_batch_policy(net, generator, greedy: bool = False, device: str = "cpu") -> Callable:
+def net_batch_policy(net, generator, greedy: bool = False, device: str = "cpu", action_filter=None) -> Callable:
     """A batch policy for a `PolicyNet`: one `trunk` + `act` call for all the envs, masks from
     each env's own observation and masks; sampled with `generator`, or argmax when `greedy`."""
 
@@ -188,7 +195,8 @@ def net_batch_policy(net, generator, greedy: bool = False, device: str = "cpu") 
         obs = [env.observation() for env in envs]
         board = torch.from_numpy(np.stack([b for b, _ in obs])).to(device)
         glob = torch.from_numpy(np.stack([g for _, g in obs])).to(device)
-        masks_fn = env_masks_fn(envs, board.shape[2] * board.shape[3])
+        num_tiles = board.shape[2] * board.shape[3]
+        masks_fn = env_masks_fn(envs, num_tiles) if action_filter is None else action_filter.wrap_masks_fn(envs, num_tiles)
         with torch.inference_mode():
             out = net.act(net.trunk(board, glob), masks_fn, generator, greedy=greedy, stats=False)
         return list(zip(out.actors.tolist(), out.kinds.tolist(), out.args.tolist()))
@@ -300,12 +308,13 @@ class SelfPlayVecEnv(SyncVecEnv):
         return self._policies[entry.name]
 
     def _stack_entries(self) -> list[Entry]:
-        """Stackable pool entries (`net_template is None`), then stackable slot opponents that
-        left the pool, in slot order of first appearance (docs/QUESTIONS.md Q38)."""
-        entries = [e for e in self.pool.entries if e.net_template is None]
+        """Stackable pool entries (not pinned, `net_template is None`, and `action_filter is None`),
+        then stackable slot opponents that left the pool, in slot order of first appearance
+        (docs/QUESTIONS.md Q38)."""
+        entries = [e for e in self.pool.entries if not _is_non_stackable(e)]
         names = {e.name for e in entries}
         for opp in self._opp:
-            if isinstance(opp, Entry) and opp.net_template is None and opp.name not in names:
+            if isinstance(opp, Entry) and not _is_non_stackable(opp) and opp.name not in names:
                 entries.append(opp)
                 names.add(opp.name)
         return entries
@@ -500,8 +509,8 @@ class SelfPlayVecEnv(SyncVecEnv):
         if self.stacked_policy is None:
             run_per_snapshot(groups.items())
             return group_actions
-        stackable = [(name, idx) for name, idx in groups.items() if self._opp[idx[0]].net_template is None]
-        non_stackable = [(name, idx) for name, idx in groups.items() if self._opp[idx[0]].net_template is not None]
+        stackable = [(name, idx) for name, idx in groups.items() if not _is_non_stackable(self._opp[idx[0]])]
+        non_stackable = [(name, idx) for name, idx in groups.items() if _is_non_stackable(self._opp[idx[0]])]
         run_per_snapshot(non_stackable)
         if stackable and (not self.auto_stack or len(stackable) >= 2):
             self.stacked_policy.sync(self._stack_entries())
