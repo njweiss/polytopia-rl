@@ -31,6 +31,7 @@ from polytopia_rl.checkpoint import SpecMismatch, describe, load_checkpoint, loa
 from polytopia_rl.config import PPOConfig, load_config
 from polytopia_rl.curriculum import StageHistory, next_stage
 from polytopia_rl.evaluate import env_kwargs_of, evaluate, net_policy
+from polytopia_rl.masking import ActionFilter
 from polytopia_rl.model import PolicyNet
 from polytopia_rl.pfsp import WinRateTracker, parse_bot_specs, shaping_schedule
 from polytopia_rl.ppo import (
@@ -172,6 +173,7 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
     gen = torch.Generator().manual_seed(cfg.seed)  # all action sampling and minibatch shuffling
 
     spec = env_spec(cfg)
+    learner_filter = ActionFilter.from_config(cfg, spec)
     kinds = spec["action_types"]
     net = PolicyNet(spec, width=cfg.width, blocks=cfg.blocks, arch=getattr(cfg, "arch", "v1")).to(device)
     optimizer = torch.optim.Adam(net.parameters(), lr=cfg.lr, eps=1e-5)
@@ -200,9 +202,10 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
     pool = SnapshotPool(cfg.pool_max, cfg.p_latest) if cfg.selfplay else None
     tracker = WinRateTracker(alpha=getattr(cfg, "pfsp_ema_alpha", 0.05)) if cfg.selfplay else None
     stream_state = StreamState() if (cfg.selfplay and cfg.rollout == "stream") else None
-    anchors: list[tuple[str, PolicyNet, object]] = []
+    anchors: list[tuple[str, PolicyNet, object, ActionFilter | None]] = []
     anchor_templates: dict[str, PolicyNet] = {}
     anchor_cfgs: dict[str, object] = {}
+    anchor_filters: dict[str, ActionFilter | None] = {}
     if cfg.selfplay and getattr(cfg, "anchor_checkpoints", None):
         with _preserve_torch_rng():
             for i, anchor_path in enumerate(cfg.anchor_checkpoints):
@@ -212,9 +215,11 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
                     raise SpecMismatch(f"{anchor_path}: obs_hash {saved_h} differs from run spec {spec['obs_hash']}")
                 anchor_net.eval().requires_grad_(False)
                 name = f"anchor_{i}"
-                anchors.append((name, anchor_net, anchor_ck.cfg))
+                anchor_filter = ActionFilter.from_config(anchor_ck.cfg, anchor_ck.spec)
+                anchors.append((name, anchor_net, anchor_ck.cfg, anchor_filter))
                 anchor_templates[name] = anchor_net
                 anchor_cfgs[name] = anchor_ck.cfg
+                anchor_filters[name] = anchor_filter
                 print(f"{name} {describe(anchor_path, anchor_ck)}", flush=True)
 
     opp_rng = np.random.default_rng([cfg.seed, 11])
@@ -231,14 +236,20 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
 
     def make_policy(entry):
         snap = _frozen(net, entry)  # no fresh init, so the global torch RNG is untouched
-        return net_batch_policy(snap, opp_gen, greedy=cfg.opponent_greedy, device=device)
+        f = entry.action_filter if entry.pinned else learner_filter
+        return net_batch_policy(snap, opp_gen, greedy=cfg.opponent_greedy, device=device, action_filter=f)
 
     def new_vec(seed_base):
         if cfg.selfplay:
             stacked_policy = None
             if cfg.opponent_forward in ("stacked", "auto"):
                 stack = StackedSnapshots(copy.deepcopy(net), device)
-                stacked_policy = stacked_batch_policy(stack, opp_gen, cfg.opponent_greedy)
+                if learner_filter is None:
+                    stacked_policy = stacked_batch_policy(stack, opp_gen, cfg.opponent_greedy)
+                else:
+                    stacked_policy = stacked_batch_policy(
+                        stack, opp_gen, cfg.opponent_greedy, action_filter=learner_filter
+                    )
             return make_selfplay_vec_env(
                 cfg,
                 seed_base,
@@ -270,8 +281,15 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
             ck = load_warm_start(net, warm_start, spec)
             print(describe(warm_start, ck), flush=True)
         if cfg.selfplay:
-            for name, anchor_net, _ in anchors:
-                pool.add(anchor_net.state_dict(), 0, pinned=True, name=name, net_template=anchor_net)
+            for name, anchor_net, _, anchor_filter in anchors:
+                pool.add(
+                    anchor_net.state_dict(),
+                    0,
+                    pinned=True,
+                    name=name,
+                    net_template=anchor_net,
+                    action_filter=anchor_filter,
+                )
             pool.add(net.state_dict(), 0)
         vec = new_vec(train_seed_base(cfg.seed))
         vec.reset_all()
@@ -290,7 +308,10 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
                 name = e.get("name", f"snap_{e['step']}")
                 pinned = bool(e.get("pinned", False))
                 tpl = anchor_templates.get(name) if pinned else None
-                pool.entries.append(Entry(e["step"], e["state"], name, pinned=pinned, net_template=tpl))
+                af = anchor_filters.get(name) if pinned else None
+                pool.entries.append(
+                    Entry(e["step"], e["state"], name, pinned=pinned, net_template=tpl, action_filter=af)
+                )
             if ck.extra.get("win_rate_tracker") is not None:
                 tracker.load_state_dict(ck.extra["win_rate_tracker"])
             last_snapshot_step = ck.extra.get("last_snapshot_step", 0)
@@ -354,11 +375,11 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
 
             t0 = time.perf_counter()
             if cfg.selfplay and cfg.rollout == "stream":
-                stats = collect_rollout_stream(net, vec, buffer, gen, stream_state)
+                stats = collect_rollout_stream(net, vec, buffer, gen, stream_state, action_filter=learner_filter)
             elif cfg.selfplay and cfg.rollout == "interleaved":
-                stats = collect_rollout_interleaved(net, vec, buffer, gen)
+                stats = collect_rollout_interleaved(net, vec, buffer, gen, action_filter=learner_filter)
             else:
-                stats = collect_rollout(net, vec, buffer, gen)
+                stats = collect_rollout(net, vec, buffer, gen, action_filter=learner_filter)
             _check_run_seeds(vec, seed_limit)
             t1 = time.perf_counter()
             d_coef = (
@@ -437,12 +458,14 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
                 # The suite subset for the current weights; the regression flag does not stop the run.
                 subset = [c for c in DEFAULT_SUITE if c.name in SELFPLAY_SUBSET]
                 res = run_suite(
-                    net_policy(net, device=device),
+                    net_policy(net, device=device, action_filter=learner_filter),
                     subset,
                     cfg.eval_seeds,
                     env_kwargs_of(cfg),
                     step=global_step,
-                    make_batch_fn=lambda greedy: net_batch_policy(net, torch.Generator().manual_seed(0), greedy=greedy, device=device),
+                    make_batch_fn=lambda greedy: net_batch_policy(
+                        net, torch.Generator().manual_seed(0), greedy=greedy, device=device, action_filter=learner_filter
+                    ),
                 )
                 rates = {name: r.win_rate for name, r in res.conditions.items()}
                 reg = regression(rates, cfg.regression_floor)
@@ -461,12 +484,14 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
                 erow = {"global_step": global_step, "stage": stage}
                 for opp in opponents:
                     res = evaluate(
-                        net_policy(net, device=device),
+                        net_policy(net, device=device, action_filter=learner_filter),
                         opp,
                         cfg.eval_seeds,
                         env_kwargs_of(cfg),
                         greedy=True,
-                        batch_fn=net_batch_policy(net, torch.Generator().manual_seed(0), greedy=True, device=device),
+                        batch_fn=net_batch_policy(
+                            net, torch.Generator().manual_seed(0), greedy=True, device=device, action_filter=learner_filter
+                        ),
                     )
                     erow[opp] = {k: v for k, v in dataclasses.asdict(res).items() if k != "per_game"}
                 efile.write(json.dumps(erow) + "\n")
@@ -477,7 +502,21 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
                     is_best = best_score is None or score > best_score
                     best_score = score if is_best else best_score
             if cfg.selfplay and crossed(cfg.rating_every):
-                ratings = learner_ratings(net, pool, make_policy=lambda e: net_batch_policy(_frozen(net, e), torch.Generator(), greedy=True, device=device), seeds=cfg.rating_seeds, env_kwargs=env_kwargs_of(cfg), device=device)
+                ratings = learner_ratings(
+                    net,
+                    pool,
+                    make_policy=lambda e: net_batch_policy(
+                        _frozen(net, e),
+                        torch.Generator(),
+                        greedy=True,
+                        device=device,
+                        action_filter=e.action_filter if e.pinned else learner_filter,
+                    ),
+                    seeds=cfg.rating_seeds,
+                    env_kwargs=env_kwargs_of(cfg),
+                    device=device,
+                    action_filter=learner_filter,
+                )
                 efile.write(json.dumps({"type": "rating", "global_step": global_step, **ratings}) + "\n")
                 efile.flush()
                 if last_regression is False and (best_score is None or ratings["rating"]["learner"] > best_score):
@@ -525,7 +564,7 @@ def _frozen(net, entry):
     return snap
 
 
-def learner_ratings(net, pool, make_policy, seeds, env_kwargs, device) -> dict:
+def learner_ratings(net, pool, make_policy, seeds, env_kwargs, device, action_filter=None) -> dict:
     """The current weights (greedy) against snapshot 0, the newest snapshot, three snapshots spread
     evenly over the pool and the three bots, `seeds` seeds each with seats swapped; Bradley-Terry
     ratings (random bot = 0) of the learner and every opponent from those games."""
@@ -535,7 +574,12 @@ def learner_ratings(net, pool, make_policy, seeds, env_kwargs, device) -> dict:
     snap0 = next((e for e in pool.entries if not e.pinned), pool.entries[0])
     if all(e.name != snap0.name for e in entries):
         entries.append(snap0)
-    players = [Player("learner", batch_fn=net_batch_policy(net, torch.Generator(), greedy=True, device=device))]
+    players = [
+        Player(
+            "learner",
+            batch_fn=net_batch_policy(net, torch.Generator(), greedy=True, device=device, action_filter=action_filter),
+        )
+    ]
     players += [Player(e.name, batch_fn=make_policy(e)) for e in entries]
     players += [Player(b, bot=b) for b in BOTS]
     n = len(players)
@@ -559,6 +603,7 @@ def finish_selfplay(net, pool, cfg, spec, run_dir, device, anchor_cfgs: dict | N
     """Write the pool as `pool/{name}.pt` (snapshots and pinned anchors) and the round robin of
     the pool and the bots."""
     os.makedirs(os.path.join(run_dir, "pool"), exist_ok=True)
+    learner_filter = ActionFilter.from_config(cfg, spec)
     players = [Player(b, bot=b) for b in BOTS]
     for e in pool.entries:
         snap = _frozen(net, e)
@@ -574,7 +619,13 @@ def finish_selfplay(net, pool, cfg, spec, run_dir, device, anchor_cfgs: dict | N
             rng_state=None,
             spec=spec,
         )
-        players.append(Player(e.name, batch_fn=net_batch_policy(snap, torch.Generator(), greedy=True, device=device)))
+        entry_filter = e.action_filter if e.pinned else learner_filter
+        players.append(
+            Player(
+                e.name,
+                batch_fn=net_batch_policy(snap, torch.Generator(), greedy=True, device=device, action_filter=entry_filter),
+            )
+        )
     res = round_robin(players, cfg.tournament_seeds, env_kwargs_of(cfg))
     write_tournament(res, run_dir)
 

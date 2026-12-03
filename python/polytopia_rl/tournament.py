@@ -193,6 +193,7 @@ def main(argv: list[str] | None = None) -> None:
     import torch
 
     from polytopia_rl.checkpoint import load_net
+    from polytopia_rl.masking import ActionFilter
     from polytopia_rl.selfplay import net_batch_policy
     from polytopia_rl.train import resolve_device
     from polytopia_rl.vec_env import env_kwargs_of
@@ -210,7 +211,10 @@ def main(argv: list[str] | None = None) -> None:
     for path in paths:
         net, ck = load_net(path, device)
         cfg, spec = ck.cfg, ck.spec
-        players.append(Player(os.path.basename(path)[:-3], batch_fn=net_batch_policy(net, torch.Generator(), greedy=True, device=device)))
+        af = ActionFilter.from_config(cfg, spec)
+        players.append(
+            Player(os.path.basename(path)[:-3], batch_fn=net_batch_policy(net, torch.Generator(), greedy=True, device=device, action_filter=af))
+        )
     if spec:
         print(f"run {a.run}: obs_hash {spec['obs_hash']} rules_hash {spec['rules_hash']} snapshots {[p.name for p in players[3:]]}", flush=True)
     res = round_robin(players, a.seeds, env_kwargs_of(cfg) if cfg else {})

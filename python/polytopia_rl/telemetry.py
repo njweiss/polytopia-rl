@@ -18,6 +18,10 @@ import polytopia_sim
 import torch
 
 from polytopia_rl.evaluate import wilson_interval
+<<<<<<< HEAD
+=======
+from polytopia_rl.masking import ActionFilter
+>>>>>>> 89fd5806f5eecd157d0082f6c8550de67448da52
 from polytopia_rl.rating import fit_ratings
 from polytopia_rl.selfplay import net_batch_policy
 from polytopia_rl.suite import DEFAULT_TURN_CAP
@@ -70,6 +74,7 @@ def v1_only_batch_policy(
 ) -> Callable:
     """Batch policy for a v2 `PolicyNet` that masks out every v2-only `ActionType` and v2-only
     enum argument (`train`, `research`, `site`), leaving only legal v1 actions."""
+<<<<<<< HEAD
     k1 = len(v1_spec["action_types"])
     k2 = len(v2_spec["action_types"])
     if list(v2_spec["action_types"][:k1]) != list(v1_spec["action_types"]):
@@ -128,6 +133,10 @@ def v1_only_batch_policy(
         return list(zip(out.actors.tolist(), out.kinds.tolist(), out.args.tolist()))
 
     return policy
+=======
+    af = ActionFilter.v1_only(v1_spec, v2_spec)
+    return net_batch_policy(net, generator, greedy=greedy, device=device, action_filter=af)
+>>>>>>> 89fd5806f5eecd157d0082f6c8550de67448da52
 
 
 def run_counterfactual(
@@ -138,6 +147,10 @@ def run_counterfactual(
     greedy: bool = True,
     device: str = "cpu",
     seed_base: int = RATING_SEED_BASE,
+<<<<<<< HEAD
+=======
+    action_filter=None,
+>>>>>>> 89fd5806f5eecd157d0082f6c8550de67448da52
 ) -> CounterfactualResult:
     """Side-swapped match of `net` (full v2) against `net` with v2-only actions/args masked off."""
     size = env_kwargs.get("size", 11)
@@ -148,6 +161,7 @@ def run_counterfactual(
     v2_spec = polytopia_sim.Env(size=size, ruleset="v2").spec()
     full = Player(
         "full_v2",
+<<<<<<< HEAD
         batch_fn=net_batch_policy(net, torch.Generator(device=device).manual_seed(0), greedy=greedy, device=device),
     )
     masked = Player(
@@ -156,6 +170,29 @@ def run_counterfactual(
             net, v1_spec, v2_spec, torch.Generator(device=device).manual_seed(1), greedy=greedy, device=device
         ),
     )
+=======
+        batch_fn=net_batch_policy(
+            net, torch.Generator(device=device).manual_seed(0), greedy=greedy, device=device, action_filter=action_filter
+        ),
+    )
+    if action_filter is None:
+        v1_batch_fn = v1_only_batch_policy(
+            net, v1_spec, v2_spec, torch.Generator(device=device).manual_seed(1), greedy=greedy, device=device
+        )
+    else:
+        v1_af = ActionFilter.v1_only(v1_spec, v2_spec)
+        merged_kinds = v1_af.mask_kinds | action_filter.mask_kinds
+        merged_args = {
+            k: v1_af.mask_args.get(k, frozenset()) | action_filter.mask_args.get(k, frozenset())
+            for k in set(v1_af.mask_args) | set(action_filter.mask_args)
+            if k not in merged_kinds
+        }
+        merged_af = ActionFilter(v2_spec, mask_kinds=merged_kinds, mask_args=merged_args)
+        v1_batch_fn = net_batch_policy(
+            net, torch.Generator(device=device).manual_seed(1), greedy=greedy, device=device, action_filter=merged_af
+        )
+    masked = Player("v1_only", batch_fn=v1_batch_fn)
+>>>>>>> 89fd5806f5eecd157d0082f6c8550de67448da52
     if seed_base == RATING_SEED_BASE:
         r = play_pair(full, masked, seeds, env_kwargs)
     else:
@@ -228,6 +265,11 @@ def collect_telemetry(
     seed_base: int = RATING_SEED_BASE,
     checkpoint: str | None = None,
     step: int | None = None,
+<<<<<<< HEAD
+=======
+    action_filter=None,
+    opp_action_filter=None,
+>>>>>>> 89fd5806f5eecd157d0082f6c8550de67448da52
 ) -> TelemetryResult:
     """Play batched games and aggregate per-game tech, unit, building, road, monument, and
     opportunity telemetry for `net`."""
@@ -307,7 +349,17 @@ def collect_telemetry(
 
     gen = torch.Generator(device=device).manual_seed(0)
     opp_policy = (
+<<<<<<< HEAD
         net_batch_policy(opp_net, torch.Generator(device=device).manual_seed(1), greedy=greedy, device=device)
+=======
+        net_batch_policy(
+            opp_net,
+            torch.Generator(device=device).manual_seed(1),
+            greedy=greedy,
+            device=device,
+            action_filter=opp_action_filter,
+        )
+>>>>>>> 89fd5806f5eecd157d0082f6c8550de67448da52
         if opp_net is not None
         else None
     )
@@ -366,7 +418,11 @@ def collect_telemetry(
                 observe_state(trackers[(g, cur_seats[pos])], sub_envs[pos], obs_list[pos][0], obs_list[pos][1])
             board_t = torch.from_numpy(boards).to(device)
             glob_t = torch.from_numpy(globs).to(device)
+<<<<<<< HEAD
             masks_fn = env_masks_fn(sub_envs, num_tiles)
+=======
+            masks_fn = env_masks_fn(sub_envs, num_tiles) if action_filter is None else action_filter.wrap_masks_fn(sub_envs, num_tiles)
+>>>>>>> 89fd5806f5eecd157d0082f6c8550de67448da52
             with torch.inference_mode():
                 out = net.act(net.trunk(board_t, glob_t), masks_fn, gen, greedy=greedy, stats=False)
             actions = list(zip(out.actors.tolist(), out.kinds.tolist(), out.args.tolist()))
@@ -609,6 +665,19 @@ def telemetry_markdown(res: TelemetryResult) -> str:
     for name, d in res.site_actions.items():
         lines.append(f"| {name} | {d['ruleset']} | {d['per_game']:.2f} | {d['game_rate']:.1%} |")
 
+<<<<<<< HEAD
+=======
+    lines += [
+        "",
+        "## City Rewards",
+        "",
+        "| reward | per game | game % |",
+        "| --- | --- | --- |",
+    ]
+    for name, d in res.rewards.items():
+        lines.append(f"| {name} | {d['per_game']:.2f} | {d['game_rate']:.1%} |")
+
+>>>>>>> 89fd5806f5eecd157d0082f6c8550de67448da52
     if res.counterfactual is not None:
         cf = res.counterfactual
         lines += [
@@ -641,10 +710,20 @@ def main(argv: list[str] | None = None) -> None:
     device = resolve_device("auto")
     net, ck = load_net(a.checkpoint, device, strict_obs=not a.allow_obs_mismatch)
     print(describe(a.checkpoint, ck), flush=True)
+<<<<<<< HEAD
     opp_net = None
     opp_label = a.opponent
     if a.opponent not in ("self", *BOTS):
         opp_net, opp_ck = load_net(a.opponent, device, strict_obs=not a.allow_obs_mismatch)
+=======
+    af = ActionFilter.from_config(ck.cfg, ck.spec)
+    opp_net = None
+    opp_af = None
+    opp_label = a.opponent
+    if a.opponent not in ("self", *BOTS):
+        opp_net, opp_ck = load_net(a.opponent, device, strict_obs=not a.allow_obs_mismatch)
+        opp_af = ActionFilter.from_config(opp_ck.cfg, opp_ck.spec)
+>>>>>>> 89fd5806f5eecd157d0082f6c8550de67448da52
         print(f"opponent {describe(a.opponent, opp_ck)}", flush=True)
 
     env_kw = env_kwargs_of(ck.cfg)
@@ -659,9 +738,19 @@ def main(argv: list[str] | None = None) -> None:
         device=device,
         checkpoint=a.checkpoint,
         step=ck.global_step,
+<<<<<<< HEAD
     )
     if a.counterfactual:
         res.counterfactual = run_counterfactual(net, env_kw, seeds=a.seeds, greedy=greedy, device=device)
+=======
+        action_filter=af,
+        opp_action_filter=opp_af,
+    )
+    if a.counterfactual:
+        res.counterfactual = run_counterfactual(
+            net, env_kw, seeds=a.seeds, greedy=greedy, device=device, action_filter=af
+        )
+>>>>>>> 89fd5806f5eecd157d0082f6c8550de67448da52
 
     md = telemetry_markdown(res)
     print(md, end="")

@@ -1,0 +1,24 @@
+{
+  "name": "league24",
+  "base_config": "python/configs/v2_selfplay_turn_unshaped.json",
+  "init_checkpoint": "runs/exp/selfplay23/revised/seed1/ckpt_final.pt",
+  "reference": "runs/exp/selfplay23/revised/seed1/ckpt_final.pt",
+  "seeds": [1, 2, 3],
+  "total_steps": 10000000,
+  "arms": {
+    "league_anchors": {
+      "anchor_checkpoints": [
+        "runs/exp/selfplay23/revised/seed1/ckpt_final.pt",
+        "runs/exp/exploiter24/no_warrior/seed1/ckpt_final.pt"
+      ]
+    },
+    "turn_unshaped_only": {
+      "anchor_checkpoints": ["runs/exp/selfplay23/revised/seed1/ckpt_final.pt"]
+    }
+  },
+  "primary": ["elo_vs_ref", "rush_e0"],
+  "suite_seeds": 200,
+  "tournament_seeds": 100,
+  "eval_checkpoints": 3,
+  "h2h_seeds": 100
+}

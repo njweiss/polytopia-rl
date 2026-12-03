@@ -91,6 +91,8 @@ class RolloutBuffer:
         self.next_values = zeros()
         self.last_value = torch.zeros(num_envs, device=device)
         self.segment_end: Tensor | None = None
+        action_types = spec["action_types"]
+        self.end_turn_kind: int | None = action_types.index("end_turn") if "end_turn" in action_types else None
         # Wall-clock split of the last rollout (seconds): env stepping vs the policy forward pass.
         self.env_time = 0.0
         self.policy_time = 0.0
@@ -104,11 +106,15 @@ def _copy_record(rec: dict) -> dict:
     return {k: (v.copy() if isinstance(v, np.ndarray) else v) for k, v in rec.items()}
 
 
-def collect_rollout(net, vec_env, buffer: RolloutBuffer, generator: torch.Generator) -> list:
+def collect_rollout(net, vec_env, buffer: RolloutBuffer, generator: torch.Generator, action_filter=None) -> list:
     """Fill `buffer` with `num_steps` steps of `vec_env` (already reset) under `net`; return the
     `EpisodeStat`s of the episodes that finished."""
     device = buffer.device
-    fetch = {"actor": vec_env.actor_masks, "kind": vec_env.kind_masks, "arg": vec_env.arg_masks}
+    if action_filter is None:
+        fetch = {"actor": vec_env.actor_masks, "kind": vec_env.kind_masks, "arg": vec_env.arg_masks}
+        masks_fn = lambda stage, *a: fetch[stage](*a)  # noqa: E731
+    else:
+        masks_fn = action_filter.wrap_vec_env(vec_env)
     stats = []
     buffer.segment_end = None
     buffer.env_time = buffer.policy_time = 0.0
@@ -117,7 +123,7 @@ def collect_rollout(net, vec_env, buffer: RolloutBuffer, generator: torch.Genera
     for t in range(buffer.num_steps):
         t0 = time.perf_counter()
         with torch.no_grad():
-            out = net.act(net.trunk(board, glob), lambda stage, *a: fetch[stage](*a), generator)
+            out = net.act(net.trunk(board, glob), masks_fn, generator)
         t1 = time.perf_counter()
         step = vec_env.step(out.actors.cpu().numpy(), out.kinds.cpu().numpy(), out.args.cpu().numpy())
         stats += vec_env.episode_stats()
@@ -145,7 +151,9 @@ def collect_rollout(net, vec_env, buffer: RolloutBuffer, generator: torch.Genera
     return stats
 
 
-def collect_rollout_interleaved(net, vec_env, buffer: RolloutBuffer, generator: torch.Generator) -> list:
+def collect_rollout_interleaved(
+    net, vec_env, buffer: RolloutBuffer, generator: torch.Generator, action_filter=None
+) -> list:
     """Fill `buffer` (`[t_i, i]` per slot) from the tick interface of a `SelfPlayVecEnv` (already
     reset) under `net`; return the `EpisodeStat`s of the episodes that finished, in completion order
     (docs/MILESTONE_13 "Collecting a rollout")."""
@@ -168,8 +176,13 @@ def collect_rollout_interleaved(net, vec_env, buffer: RolloutBuffer, generator: 
             envs = [vec_env.envs[i] for i in acting]
             obs = [env.observation() for env in envs]
             board, glob = _obs_tensors(np.stack([b for b, _ in obs]), np.stack([g for _, g in obs]), device)
+            masks_fn = (
+                env_masks_fn(envs, vec_env.num_tiles)
+                if action_filter is None
+                else action_filter.wrap_masks_fn(envs, vec_env.num_tiles)
+            )
             with torch.no_grad():
-                out = net.act(net.trunk(board, glob), env_masks_fn(envs, vec_env.num_tiles), generator)
+                out = net.act(net.trunk(board, glob), masks_fn, generator)
             ti = torch.tensor([t[i] for i in acting], device=device)
             si = torch.tensor(acting, device=device)
             buffer.board[ti, si], buffer.globals[ti, si] = board, glob
@@ -238,6 +251,7 @@ def collect_rollout_stream(
     buffer: RolloutBuffer,
     generator: torch.Generator,
     stream_state: StreamState | None = None,
+    action_filter=None,
 ) -> list:
     """Barrier-free collector: fills `buffer` with exactly `num_steps * num_envs` completed
     transitions grouped into contiguous `(slot, seat)` GAE lanes without draining mid-turn slots
@@ -269,8 +283,13 @@ def collect_rollout_stream(
             boards_np = [b.copy() for b, _ in obs]
             globs_np = [g.copy() for _, g in obs]
             board, glob = _obs_tensors(np.stack(boards_np), np.stack(globs_np), device)
+            masks_fn = (
+                env_masks_fn(envs, vec_env.num_tiles)
+                if action_filter is None
+                else action_filter.wrap_masks_fn(envs, vec_env.num_tiles)
+            )
             with torch.no_grad():
-                out = net.act(net.trunk(board, glob), env_masks_fn(envs, vec_env.num_tiles), generator)
+                out = net.act(net.trunk(board, glob), masks_fn, generator)
             actors_list = out.actors.cpu().tolist()
             kinds_list = out.kinds.cpu().tolist()
             args_list = out.args.cpu().tolist()
@@ -404,6 +423,15 @@ def train_update(
     `explained_variance`, `adv_mean`, `adv_std`; plus `distill_kl` and `distill_coef` when
     `teacher` is provided)."""
     n = buffer.num_steps * buffer.num_envs
+    discount_mode = getattr(cfg, "discount_mode", "action")
+    if discount_mode == "turn":
+        if buffer.end_turn_kind is None:
+            raise ValueError("discount_mode='turn' requires 'end_turn' in buffer spec")
+        turn_end_grid = buffer.kinds == buffer.end_turn_kind
+    elif discount_mode == "action":
+        turn_end_grid = None
+    else:
+        raise ValueError(f"unknown discount_mode {discount_mode!r}")
     with torch.no_grad():
         if buffer.segment_end is not None:
             adv, returns = compute_gae_segments(
@@ -415,6 +443,7 @@ def train_update(
                 buffer.segment_end,
                 cfg.gamma,
                 cfg.gae_lambda,
+                turn_end=None if turn_end_grid is None else turn_end_grid.reshape(n),
             )
         else:
             adv, returns = compute_gae(
@@ -426,6 +455,7 @@ def train_update(
                 buffer.last_value,
                 cfg.gamma,
                 cfg.gae_lambda,
+                turn_end=turn_end_grid,
             )
             adv, returns = adv.reshape(n), returns.reshape(n)
     # Flatten (T, E) into one batch of samples.

@@ -5,10 +5,10 @@ from this file. Update it at the end of every working session.
 
 ## Current state
 
-All milestones **M1–M23** are merged on `main` (M23 merge commit `09f513a`, 2026-11-28).
+All milestones **M1–M24** are merged on `main` (M24 merge commit `e7bd951`, 2026-12-01).
 
-- **Gate (`pixi run check`):** green — **742** cargo tests, **33** Python binding tests, **567** RL tests.
-- **Test lock (`.git/tests-lock`):** `9ebcf4a` (M23 review guard tests).
+- **Gate (`pixi run check`):** green — **742** cargo tests, **33** Python binding tests, **616** RL tests.
+- **Test lock (`.git/tests-lock`):** `fa9e81c` (M24 tests).
 - **Spec hashes (`size=11`):**
   - **v1:** `obs_hash d5f9b1033cfd55ca`, `rules_hash a8b52b91eae34503` (byte-identical to M11).
   - **v2:** `obs_hash c15247decc21ae4f`, `rules_hash ed271736a688e86d`.
@@ -38,15 +38,12 @@ All milestones **M1–M23** are merged on `main` (M23 merge commit `09f513a`, 20
 | M21 | `arch="v2"` `PolicyNet` (CoordConv, pre-norm `GroupNorm` + FiLM `ResBlockV2`, separate `move`/`attack` keys + QK `LayerNorm` + 2D `rel_bias`) | Merged (`5898c72`); `arch="v1"` & Rust untouched |
 | M22 | v1→v2 policy transfer (`transfer.py`: prefix warm-start, 3-stage factored KL distillation), `v2_curriculum.json`, `v2_selfplay.json`, `transfer22.json` | Merged (`b575481`); Rust/hashes untouched. `transfer22`: `distill_v2` best against rush (0.986, not significant), suite saturated (`RL_REPORT.md` M22) |
 | M23 | Revised self-play (`pfsp.py`, `compute_gae_segments`, `rollout="stream"`, live two-sided `p_self`, `opponent_forward="auto"`, `selfplay_bots`, cross-arch anchors, win-rate gating, shaping annealing, paired seeds), `v2_selfplay_revised.json`, `selfplay23.json` | Merged (`09f513a`); 0 blocking defects, all 4 review findings fixed. `selfplay23`: `revised` +90 Elo over `legacy` (p 0.042), 57% faster (`RL_REPORT.md` M23) |
+| M24 | Turn-boundary GAE (`discount_mode="turn"`), reusable 3-stage `ActionFilter` (`masking.py`, `mask_train_units`, `mask_rewards`) wired across rollouts/anchors/eval/telemetry, `v2_selfplay_turn_unshaped.json`, `exploiter24.json`, `league24.json` | Merged (`e7bd951`); `/review 24` 0 blocking defects (2 should-fix + 2 code nits fixed before merge); Rust/hashes/legacy configs untouched |
 
 ## Next actions
 
-1. The training machine has an uncommitted `experiment.py` change (curriculum stage-eval curves in
-   `report_curves.png`) plus `.gitignore` and `pixi.lock` edits: commit or drop them.
-2. Plan the next milestone with the owner. The M22/M23 findings that bear on it: the bot suite is
-   saturated for v2 (use head-to-head Elo), the agents rarely use v2 actions (roads, buildings,
-   monuments, `Destroy` under 3% of actions), and the source of `revised`'s strength gain is not
-   attributed (no ablation).
+1. Run Stage 1 (`python/experiments/exploiter24.json`) on `wsl` (`turn_unshaped`, `no_warrior`, `no_warrior_ent02` against pinned `selfplay23/revised/seed1`) and inspect per-game telemetry (`polytopia_rl.telemetry`) + `elo_vs_ref`.
+2. Run Stage 2 (`python/experiments/league24.json`) pinning both `revised` and `no_warrior` as anchors vs the `turn_unshaped_only` control, and log results in `docs/RL_REPORT.md`.
 3. Optional: run the M16b GPU profile check (`torch.profiler` sync counts on the RTX 4060) and add v2
    road/building/monument/lighthouse badges to the HTML viewer (`crates/sim-tools/src/html.rs`).
 
@@ -54,6 +51,7 @@ All milestones **M1–M23** are merged on `main` (M23 merge commit `09f513a`, 20
 
 | Date | Change |
 | --- | --- |
+| 2026-12-01 | Added `polytopia_rl.telemetry` (`3a67902`), logged M22/M23 per-game telemetry & counterfactuals in `RL_REPORT.md` (`0b76474`), and merged M24 (`e7bd951`, `pixi run check` green: 742 cargo, 33 + 616 pytest, tests locked at `fa9e81c`). |
 | 2026-11-30 | `transfer22` and `selfplay23` results written up in `RL_REPORT.md`; `SPEC.md` restructured (v2 rules merged into topic sections); `README.md`, `CLAUDE.md` refreshed; `AGENTS.md` symlinked to `CLAUDE.md`. |
 | 2026-11-28 | M23 merged (`09f513a`), `pixi run check` green (742 cargo, 33 + 567 pytest); `/review 23` 0 blocking defects; tests locked at `9ebcf4a`. |
 | 2026-11-28 | M22 merged (`b575481`), `pixi run check` green (742 cargo, 33 + 483 pytest); Q59 to `DECISIONS.md`; tests locked at `f520118`. |
