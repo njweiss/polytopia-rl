@@ -413,17 +413,21 @@ class PolicyNet(nn.Module):
 
     def reset_enum_heads(self, kind_names: Collection[str], spec: dict) -> None:
         """Re-initialize selected enum `nn.Linear` heads in `arg_head.enum` with orthogonal gain 0.01."""
+        if isinstance(kind_names, str):
+            raise ValueError("reset_enum_heads expects a collection of kind names, not str")
         names = list(kind_names)
         if not names:
             return
-        if len(set(names)) != len(names):
-            raise ValueError("reset_enum_heads must not contain duplicates")
         action_types = spec["action_types"]
         kind_to_enum_idx = {k: idx for idx, k in enumerate(self.arg_head.enum_kinds)}
+        seen: set[str] = set()
         indices: list[int] = []
         for name in names:
             if not isinstance(name, str) or name not in action_types:
                 raise ValueError(f"unknown action kind {name!r}")
+            if name in seen:
+                raise ValueError("reset_enum_heads must not contain duplicates")
+            seen.add(name)
             k = action_types.index(name)
             if k not in kind_to_enum_idx:
                 raise ValueError(f"action kind {name!r} does not have an enum head")

@@ -33,7 +33,7 @@ def arg_ent_schedule(
     anneal_updates: int | None,
 ) -> dict[str, float]:
     """Linearly anneal per-kind stage-3 entropy coefficients toward `base_ent_coef` over `anneal_updates`."""
-    if anneal_updates is not None and anneal_updates <= 0:
+    if anneal_updates is not None and (isinstance(anneal_updates, bool) or anneal_updates <= 0):
         raise ValueError(f"anneal_updates {anneal_updates!r} must be > 0")
     if not by_kind:
         return {}
