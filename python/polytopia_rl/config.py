@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 from dataclasses import dataclass, field
 
 from polytopia_rl.masking import REWARD_PAIRS
@@ -14,6 +15,14 @@ _TRAINABLE_UNITS = {
     "v2": frozenset({"warrior", "rider", "archer", "defender", "swordsman", "catapult", "knight"}),
 }
 _ALL_REWARDS = frozenset(r for pair in REWARD_PAIRS for r in pair)
+_ARG_KINDS = {
+    "v1": frozenset({"move", "attack", "train", "choose_reward", "site", "research"}),
+    "v2": frozenset({"move", "attack", "train", "choose_reward", "site", "research", "build_building", "build_monument"}),
+}
+_ENUM_KINDS = {
+    "v1": frozenset({"train", "choose_reward", "site", "research"}),
+    "v2": frozenset({"train", "choose_reward", "site", "research", "build_building", "build_monument"}),
+}
 
 
 def _default_stages() -> list[dict]:
@@ -123,16 +132,11 @@ class PPOConfig:
         `p_self`, `p_latest`, `p_bot + p_self > 1`, or `p_self > 0` without `rollout="stream"`),
         invalid PFSP / bot-spec / anchor / snapshot-gating / shaping-annealing settings, negative
         `distill_coef` or `distill_steps`, `distill_coef > 0` without `teacher_checkpoint`,
-        non-positive `distill_temp`, a `discount_mode` other than "action" / "turn", or invalid
-        `mask_train_units` / `mask_rewards` raises `ValueError`."""
+        non-positive `distill_temp`, a `discount_mode` other than "action" / "turn", invalid
+        `mask_train_units` / `mask_rewards`, or invalid `arg_ent_coef_by_kind` /
+        `arg_ent_anneal_steps` / `reset_enum_heads` raises `ValueError`."""
         data = json.loads(text)
         _check_keys(data)
-        if (
-            ("arg_ent_coef_by_kind" in data and data["arg_ent_coef_by_kind"] != {})
-            or ("arg_ent_anneal_steps" in data and data["arg_ent_anneal_steps"] is not None)
-            or ("reset_enum_heads" in data and data["reset_enum_heads"] != [])
-        ):
-            raise NotImplementedError
         cfg = cls(**data)
         if cfg.ruleset not in ("v1", "v2"):
             raise ValueError(f"ruleset {cfg.ruleset!r} is not 'v1' or 'v2'")
@@ -207,6 +211,31 @@ class PPOConfig:
         for a, b in REWARD_PAIRS:
             if a in masked_reward_set and b in masked_reward_set:
                 raise ValueError(f"mask_rewards cannot mask both options of reward pair ({a!r}, {b!r})")
+        if not isinstance(cfg.arg_ent_coef_by_kind, dict):
+            raise ValueError("arg_ent_coef_by_kind must be a dict")
+        arg_kinds = _ARG_KINDS[cfg.ruleset]
+        normalized_arg_ent: dict[str, float] = {}
+        for k, v in cfg.arg_ent_coef_by_kind.items():
+            if not isinstance(k, str) or k not in arg_kinds:
+                raise ValueError(f"arg_ent_coef_by_kind key {k!r} is not an argument-bearing kind for ruleset {cfg.ruleset!r}")
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(float(v)) or float(v) < 0.0:
+                raise ValueError(f"arg_ent_coef_by_kind[{k!r}]={v!r} must be a finite number >= 0")
+            normalized_arg_ent[k] = float(v)
+        cfg.arg_ent_coef_by_kind = normalized_arg_ent
+        if cfg.arg_ent_anneal_steps is not None and (
+            not isinstance(cfg.arg_ent_anneal_steps, int)
+            or isinstance(cfg.arg_ent_anneal_steps, bool)
+            or cfg.arg_ent_anneal_steps <= 0
+        ):
+            raise ValueError(f"arg_ent_anneal_steps {cfg.arg_ent_anneal_steps!r} must be a positive int or None")
+        enum_kinds = _ENUM_KINDS[cfg.ruleset]
+        if not isinstance(cfg.reset_enum_heads, list) or any(not isinstance(k, str) for k in cfg.reset_enum_heads):
+            raise ValueError("reset_enum_heads must be a list of strings")
+        if len(set(cfg.reset_enum_heads)) != len(cfg.reset_enum_heads):
+            raise ValueError("reset_enum_heads must not contain duplicates")
+        bad_reset = sorted(set(cfg.reset_enum_heads) - enum_kinds)
+        if bad_reset:
+            raise ValueError(f"reset_enum_heads contains invalid enum kinds for ruleset {cfg.ruleset!r}: {bad_reset}")
         return cfg
 
 

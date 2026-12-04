@@ -37,6 +37,7 @@ from polytopia_rl.pfsp import WinRateTracker, parse_bot_specs, shaping_schedule
 from polytopia_rl.ppo import (
     RolloutBuffer,
     StreamState,
+    arg_ent_schedule,
     collect_rollout,
     collect_rollout_interleaved,
     collect_rollout_stream,
@@ -227,6 +228,8 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
 
     shaping_anneal_steps = getattr(cfg, "shaping_anneal_steps", None)
     shaping_anneal_updates = max(1, shaping_anneal_steps // batch) if shaping_anneal_steps is not None else None
+    arg_ent_anneal_steps = getattr(cfg, "arg_ent_anneal_steps", None)
+    arg_ent_anneal_updates = max(1, arg_ent_anneal_steps // batch) if arg_ent_anneal_steps is not None else None
     raw_sp_bots = getattr(cfg, "selfplay_bots", None)
     sp_bot_names = (
         [b.name for b in parse_bot_specs(raw_sp_bots, default_epsilon=cfg.opponent_epsilon)]
@@ -280,6 +283,9 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
         elif warm_start is not None:
             ck = load_warm_start(net, warm_start, spec)
             print(describe(warm_start, ck), flush=True)
+        reset_heads = getattr(cfg, "reset_enum_heads", ())
+        if reset_heads:
+            net.reset_enum_heads(reset_heads, spec)
         if cfg.selfplay:
             for name, anchor_net, _, anchor_filter in anchors:
                 pool.add(
@@ -387,6 +393,12 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
                 if teacher is not None
                 else 0.0
             )
+            raw_arg_ent = getattr(cfg, "arg_ent_coef_by_kind", None)
+            cur_arg_ent = (
+                arg_ent_schedule(update, raw_arg_ent, cfg.ent_coef, arg_ent_anneal_updates)
+                if raw_arg_ent
+                else None
+            )
             m = train_update(
                 net,
                 optimizer,
@@ -397,6 +409,7 @@ def run(cfg, run_dir: str, resume: str | None = None, init_checkpoint: str | Non
                 teacher_spec=teacher_spec,
                 student_spec=spec,
                 distill_coef=d_coef,
+                arg_ent_coefs=cur_arg_ent,
             )
             t2 = time.perf_counter()
             global_step += batch

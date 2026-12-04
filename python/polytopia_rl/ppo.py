@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 
@@ -10,6 +11,7 @@ import torch
 from torch import Tensor
 
 from polytopia_rl.gae import compute_gae, compute_gae_segments
+from polytopia_rl.pfsp import shaping_schedule
 from polytopia_rl.transfer import compute_teacher_logits, distill_kl
 from polytopia_rl.vec_env import env_masks_fn
 
@@ -30,7 +32,13 @@ def arg_ent_schedule(
     base_ent_coef: float,
     anneal_updates: int | None,
 ) -> dict[str, float]:
-    raise NotImplementedError
+    """Linearly anneal per-kind stage-3 entropy coefficients toward `base_ent_coef` over `anneal_updates`."""
+    if anneal_updates is not None and anneal_updates <= 0:
+        raise ValueError(f"anneal_updates {anneal_updates!r} must be > 0")
+    if not by_kind:
+        return {}
+    base = float(base_ent_coef)
+    return {k: shaping_schedule(update, float(v), base, anneal_updates) for k, v in by_kind.items()}
 
 
 def ppo_loss(
@@ -48,8 +56,6 @@ def ppo_loss(
     """All inputs (B,). With `cfg.norm_adv` the advantages are normalized over this batch as
     `(adv - adv.mean()) / (adv.std() + 1e-8)` (unbiased std). With `cfg.clip_vloss` the value loss is
     `0.5 * mean(max((V - R)^2, (old_V + clamp(V - old_V, -clip_eps, clip_eps) - R)^2))`."""
-    if entropy_bonus is not None:
-        raise NotImplementedError
     eps = cfg.clip_eps
     # Probability ratio r = pi_new(a|s) / pi_old(a|s). The old policy is a constant.
     logratio = new_logp - old_logp.detach()
@@ -68,7 +74,8 @@ def ppo_loss(
     v_loss = 0.5 * v_loss.mean()
     # Entropy bonus: subtracted, so higher entropy lowers the loss and keeps exploration alive.
     ent = entropy.mean()
-    total = pg + cfg.vf_coef * v_loss - cfg.ent_coef * ent
+    ent_term = cfg.ent_coef * ent if entropy_bonus is None else entropy_bonus.mean()
+    total = pg + cfg.vf_coef * v_loss - ent_term
     with torch.no_grad():
         approx_kl = ((ratio - 1) - logratio).mean()
         clipfrac = ((ratio - 1).abs() > eps).float().mean()
@@ -114,6 +121,7 @@ class RolloutBuffer:
         self.last_value = torch.zeros(num_envs, device=device)
         self.segment_end: Tensor | None = None
         action_types = spec["action_types"]
+        self.action_types: tuple[str, ...] = tuple(action_types)
         self.end_turn_kind: int | None = action_types.index("end_turn") if "end_turn" in action_types else None
         # Wall-clock split of the last rollout (seconds): env stepping vs the policy forward pass.
         self.env_time = 0.0
@@ -444,9 +452,31 @@ def train_update(
     optimizer's current learning rate. Returns the update's metrics (`pg_loss`, `v_loss`,
     `entropy`, `entropy_actor`, `entropy_kind`, `entropy_arg`, `approx_kl`, `clipfrac`,
     `explained_variance`, `adv_mean`, `adv_std`; plus `distill_kl` and `distill_coef` when
-    `teacher` is provided)."""
-    if arg_ent_coefs is not None or getattr(cfg, "arg_ent_coef_by_kind", None):
-        raise NotImplementedError
+    `teacher` is provided, and `entropy_arg_<kind>` when per-kind stage-3 entropy is active)."""
+    active_coefs = getattr(cfg, "arg_ent_coef_by_kind", None) if arg_ent_coefs is None else arg_ent_coefs
+    arg_coef_vec: Tensor | None = None
+    tracked_kinds: list[tuple[str, int]] = []
+    arg_ent_sums: dict[str, float] = {}
+    arg_ent_counts: dict[str, int] = {}
+    if active_coefs:
+        action_type_set = set(buffer.action_types)
+        arg_coef_vec = torch.full(
+            (len(buffer.action_types),), float(cfg.ent_coef), dtype=torch.float32, device=buffer.device
+        )
+        for kind_name, coef in active_coefs.items():
+            if not isinstance(kind_name, str) or kind_name not in action_type_set:
+                raise ValueError(f"unknown action kind {kind_name!r} for buffer spec")
+            if (
+                not isinstance(coef, (int, float))
+                or isinstance(coef, bool)
+                or not math.isfinite(float(coef))
+                or float(coef) < 0.0
+            ):
+                raise ValueError(f"arg_ent_coefs[{kind_name!r}]={coef!r} must be a finite number >= 0")
+            arg_coef_vec[buffer.action_types.index(kind_name)] = float(coef)
+        tracked_kinds = [(kind_name, buffer.action_types.index(kind_name)) for kind_name in sorted(active_coefs)]
+        arg_ent_sums = {kind_name: 0.0 for kind_name, _ in tracked_kinds}
+        arg_ent_counts = {kind_name: 0 for kind_name, _ in tracked_kinds}
     n = buffer.num_steps * buffer.num_envs
     discount_mode = getattr(cfg, "discount_mode", "action")
     if discount_mode == "turn":
@@ -517,7 +547,35 @@ def train_update(
                 flat["arg_mask"][idx],
                 **eval_kwargs,
             )
-            out = ppo_loss(ev.logp, flat["logp"][idx], adv[idx], ev.value, flat["values"][idx], returns[idx], ev.entropy, cfg)
+            if arg_coef_vec is not None:
+                mb_kinds = flat["kinds"][idx]
+                ent_bonus = (
+                    cfg.ent_coef * (ev.head_entropy["actor"] + ev.head_entropy["kind"])
+                    + arg_coef_vec[mb_kinds] * ev.head_entropy["arg"]
+                )
+                out = ppo_loss(
+                    ev.logp,
+                    flat["logp"][idx],
+                    adv[idx],
+                    ev.value,
+                    flat["values"][idx],
+                    returns[idx],
+                    ev.entropy,
+                    cfg,
+                    entropy_bonus=ent_bonus,
+                )
+                with torch.no_grad():
+                    h_arg = ev.head_entropy["arg"]
+                    for kind_name, k_idx in tracked_kinds:
+                        mask = mb_kinds == k_idx
+                        cnt = int(mask.sum().item())
+                        if cnt > 0:
+                            arg_ent_sums[kind_name] += float(h_arg[mask].sum().item())
+                            arg_ent_counts[kind_name] += cnt
+            else:
+                out = ppo_loss(
+                    ev.logp, flat["logp"][idx], adv[idx], ev.value, flat["values"][idx], returns[idx], ev.entropy, cfg
+                )
             total_loss = out.total
             if use_distill:
                 d_kl, _ = distill_kl(
@@ -561,6 +619,9 @@ def train_update(
             break
 
     metrics = {k: v / count for k, v in sums.items()}
+    for kind_name, _ in tracked_kinds:
+        c = arg_ent_counts[kind_name]
+        metrics[f"entropy_arg_{kind_name}"] = float(arg_ent_sums[kind_name] / c) if c > 0 else None
     if teacher is not None:
         if not use_distill:
             metrics["distill_kl"] = 0.0

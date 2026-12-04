@@ -412,4 +412,22 @@ class PolicyNet(nn.Module):
         )
 
     def reset_enum_heads(self, kind_names: Collection[str], spec: dict) -> None:
-        raise NotImplementedError
+        """Re-initialize selected enum `nn.Linear` heads in `arg_head.enum` with orthogonal gain 0.01."""
+        names = list(kind_names)
+        if not names:
+            return
+        if len(set(names)) != len(names):
+            raise ValueError("reset_enum_heads must not contain duplicates")
+        action_types = spec["action_types"]
+        kind_to_enum_idx = {k: idx for idx, k in enumerate(self.arg_head.enum_kinds)}
+        indices: list[int] = []
+        for name in names:
+            if not isinstance(name, str) or name not in action_types:
+                raise ValueError(f"unknown action kind {name!r}")
+            k = action_types.index(name)
+            if k not in kind_to_enum_idx:
+                raise ValueError(f"action kind {name!r} does not have an enum head")
+            indices.append(kind_to_enum_idx[k])
+        with torch.no_grad():
+            for idx in indices:
+                _init(self.arg_head.enum[idx], 0.01)
