@@ -24,10 +24,32 @@ class LossOut:
     clipfrac: Tensor  # mean(|ratio - 1| > clip_eps), no gradient
 
 
-def ppo_loss(new_logp, old_logp, adv, new_value, old_value, returns, entropy, cfg) -> LossOut:
+def arg_ent_schedule(
+    update: int,
+    by_kind: dict[str, float],
+    base_ent_coef: float,
+    anneal_updates: int | None,
+) -> dict[str, float]:
+    raise NotImplementedError
+
+
+def ppo_loss(
+    new_logp,
+    old_logp,
+    adv,
+    new_value,
+    old_value,
+    returns,
+    entropy,
+    cfg,
+    *,
+    entropy_bonus: Tensor | None = None,
+) -> LossOut:
     """All inputs (B,). With `cfg.norm_adv` the advantages are normalized over this batch as
     `(adv - adv.mean()) / (adv.std() + 1e-8)` (unbiased std). With `cfg.clip_vloss` the value loss is
     `0.5 * mean(max((V - R)^2, (old_V + clamp(V - old_V, -clip_eps, clip_eps) - R)^2))`."""
+    if entropy_bonus is not None:
+        raise NotImplementedError
     eps = cfg.clip_eps
     # Probability ratio r = pi_new(a|s) / pi_old(a|s). The old policy is a constant.
     logratio = new_logp - old_logp.detach()
@@ -416,12 +438,15 @@ def train_update(
     teacher_spec: dict | None = None,
     student_spec: dict | None = None,
     distill_coef: float = 0.0,
+    arg_ent_coefs: dict[str, float] | None = None,
 ) -> dict:
     """GAE on `buffer`, then `cfg.update_epochs` epochs of shuffled minibatches. Uses the
     optimizer's current learning rate. Returns the update's metrics (`pg_loss`, `v_loss`,
     `entropy`, `entropy_actor`, `entropy_kind`, `entropy_arg`, `approx_kl`, `clipfrac`,
     `explained_variance`, `adv_mean`, `adv_std`; plus `distill_kl` and `distill_coef` when
     `teacher` is provided)."""
+    if arg_ent_coefs is not None or getattr(cfg, "arg_ent_coef_by_kind", None):
+        raise NotImplementedError
     n = buffer.num_steps * buffer.num_envs
     discount_mode = getattr(cfg, "discount_mode", "action")
     if discount_mode == "turn":

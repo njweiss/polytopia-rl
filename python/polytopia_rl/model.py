@@ -12,7 +12,7 @@ global-actor vector and family embedding).
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 
 import numpy as np
@@ -410,3 +410,6 @@ class PolicyNet(nn.Module):
             value=self.value(feats),
             logits=(a_logits, k_logits, arg_logits) if return_logits else None,
         )
+
+    def reset_enum_heads(self, kind_names: Collection[str], spec: dict) -> None:
+        raise NotImplementedError

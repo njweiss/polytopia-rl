@@ -106,6 +106,10 @@ class PPOConfig:
     discount_mode: str = "action"
     mask_train_units: list[str] = field(default_factory=list)
     mask_rewards: list[str] = field(default_factory=list)
+    # Per-kind stage-3 entropy & selective enum-head reset (docs/MILESTONE_25).
+    arg_ent_coef_by_kind: dict[str, float] = field(default_factory=dict)
+    arg_ent_anneal_steps: int | None = None
+    reset_enum_heads: list[str] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), indent=2)
@@ -123,6 +127,12 @@ class PPOConfig:
         `mask_train_units` / `mask_rewards` raises `ValueError`."""
         data = json.loads(text)
         _check_keys(data)
+        if (
+            ("arg_ent_coef_by_kind" in data and data["arg_ent_coef_by_kind"] != {})
+            or ("arg_ent_anneal_steps" in data and data["arg_ent_anneal_steps"] is not None)
+            or ("reset_enum_heads" in data and data["reset_enum_heads"] != [])
+        ):
+            raise NotImplementedError
         cfg = cls(**data)
         if cfg.ruleset not in ("v1", "v2"):
             raise ValueError(f"ruleset {cfg.ruleset!r} is not 'v1' or 'v2'")
