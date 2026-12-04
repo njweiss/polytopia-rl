@@ -38,12 +38,12 @@ All milestones **M1–M24** are merged on `main` (M24 merge commit `e7bd951`, 20
 | M21 | `arch="v2"` `PolicyNet` (CoordConv, pre-norm `GroupNorm` + FiLM `ResBlockV2`, separate `move`/`attack` keys + QK `LayerNorm` + 2D `rel_bias`) | Merged (`5898c72`); `arch="v1"` & Rust untouched |
 | M22 | v1→v2 policy transfer (`transfer.py`: prefix warm-start, 3-stage factored KL distillation), `v2_curriculum.json`, `v2_selfplay.json`, `transfer22.json` | Merged (`b575481`); Rust/hashes untouched. `transfer22`: `distill_v2` best against rush (0.986, not significant), suite saturated (`RL_REPORT.md` M22) |
 | M23 | Revised self-play (`pfsp.py`, `compute_gae_segments`, `rollout="stream"`, live two-sided `p_self`, `opponent_forward="auto"`, `selfplay_bots`, cross-arch anchors, win-rate gating, shaping annealing, paired seeds), `v2_selfplay_revised.json`, `selfplay23.json` | Merged (`09f513a`); 0 blocking defects, all 4 review findings fixed. `selfplay23`: `revised` +90 Elo over `legacy` (p 0.042), 57% faster (`RL_REPORT.md` M23) |
-| M24 | Turn-boundary GAE (`discount_mode="turn"`), reusable 3-stage `ActionFilter` (`masking.py`, `mask_train_units`, `mask_rewards`) wired across rollouts/anchors/eval/telemetry, `v2_selfplay_turn_unshaped.json`, `exploiter24.json`, `league24.json` | Merged (`e7bd951`); `/review 24` 0 blocking defects (2 should-fix + 2 code nits fixed before merge); Rust/hashes/legacy configs untouched |
+| M24 | Turn-boundary GAE (`discount_mode="turn"`), reusable 3-stage `ActionFilter` (`masking.py`, `mask_train_units`, `mask_rewards`) wired across rollouts/anchors/eval/telemetry, `v2_selfplay_turn_unshaped.json`, `exploiter24.json`, `league24.json` | Merged (`e7bd951`); `/review 24` 0 blocking defects (2 should-fix + 2 code nits fixed before merge); Rust/hashes/legacy configs untouched. `exploiter24`: `no_warrior` collapses to Riders (-190 to -209 Elo vs `turn_unshaped`, p 0.001–0.005); `league24`: `league_anchors` surges to +38.5 Elo vs `ref` at 10M (`+13.9..+66.8`, top 2 in round robin) and unlocks `roads` up to 29% / 9.80 roads/g (`RL_REPORT.md` M24) |
 
 ## Next actions
 
-1. Run Stage 1 (`python/experiments/exploiter24.json`) on `wsl` (`turn_unshaped`, `no_warrior`, `no_warrior_ent02` against pinned `selfplay23/revised/seed1`) and inspect per-game telemetry (`polytopia_rl.telemetry`) + `elo_vs_ref`.
-2. Run Stage 2 (`python/experiments/league24.json`) pinning both `revised` and `no_warrior` as anchors vs the `turn_unshaped_only` control, and log results in `docs/RL_REPORT.md`.
+1. Reconcile the conflicted `python/polytopia_rl/telemetry.py` merge (`d902a67`) on `wsl` with `main`.
+2. Decide the next exploration/league direction given M24's findings (pinning `no_warrior` unlocked `roads`, while `Swordsman`/`Catapult`/`Knight`/`super_unit` remain at `0.00–0.01/g` on 11x11 maps).
 3. Optional: run the M16b GPU profile check (`torch.profiler` sync counts on the RTX 4060) and add v2
    road/building/monument/lighthouse badges to the HTML viewer (`crates/sim-tools/src/html.rs`).
 
@@ -51,6 +51,7 @@ All milestones **M1–M24** are merged on `main` (M24 merge commit `e7bd951`, 20
 
 | Date | Change |
 | --- | --- |
+| 2026-12-04 | Logged completed M24 experiment results (`exploiter24`, `league24`, and 7 `telemetry_m24` runs) in `docs/RL_REPORT.md` and updated `docs/STATUS.md`. |
 | 2026-12-01 | Added `polytopia_rl.telemetry` (`3a67902`), logged M22/M23 per-game telemetry & counterfactuals in `RL_REPORT.md` (`0b76474`), and merged M24 (`e7bd951`, `pixi run check` green: 742 cargo, 33 + 616 pytest, tests locked at `fa9e81c`). |
 | 2026-11-30 | `transfer22` and `selfplay23` results written up in `RL_REPORT.md`; `SPEC.md` restructured (v2 rules merged into topic sections); `README.md`, `CLAUDE.md` refreshed; `AGENTS.md` symlinked to `CLAUDE.md`. |
 | 2026-11-28 | M23 merged (`09f513a`), `pixi run check` green (742 cargo, 33 + 567 pytest); `/review 23` 0 blocking defects; tests locked at `9ebcf4a`. |

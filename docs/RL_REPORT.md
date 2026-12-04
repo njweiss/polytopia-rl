@@ -1361,3 +1361,150 @@ against `init`, `legacy` 0.59-0.74.
   - **Score shaping explains both `Explorer` and `Park`-over-`SuperUnit` collapse:** `legacy` (`shaping_weight = 1.0`) picks `explorer` (`2.87/g`, `3.50/4` lighthouses, 70% `eye_of_god`) and 100% `park` (`0.56/g`, `0.00` `super_unit`). Annealing shaping to `0` in `revised` flipped level-2 rewards to `workshop` (`3.33–3.71/g`), driving much of the +90 Elo gain, but level-5+ rewards are ~10× rarer so `super_unit` (inherited at `0.35/g` from `distill_v2`) had already collapsed to `0.00` under `park`'s +250 immediate score bonus before shaping reached `0` at 5M steps.
 - **Recommended v2 path:** v2 curriculum with v1→v2 distillation (`distill_v2`), then revised
   self-play (`v2_selfplay_revised.json`).
+
+# Milestone 24: turn-GAE exploiters and mini-league (`exploiter24`, `league24`)
+
+Both experiments ran on `wsl` under `v2_selfplay_turn_unshaped.json` (`discount_mode="turn"`,
+`shaping_weight=0.0` from step 0, `gamma=0.99`, `gae_lambda=0.95`, stream rollout, PFSP `"hard"`,
+win-rate-gated snapshots, paired seeds). Code `d902a67` (M24 `e7bd951` merged with local
+`telemetry.py` `2eb0ed6`), build obs `c15247decc21ae4f`, rules `ed271736a688e86d`. In both
+experiments, each run's value is the mean over its checkpoints at `8003584` (8.0M), `9003008` (9.0M),
+and `9998336` (10.0M), using 400-game suite evals and 200-game head-to-head matches (`elo_vs_ref`)
+against frozen M23 `selfplay23/revised/seed1/ckpt_final.pt` (`ref`).
+
+## Stage 1: `exploiter24`
+
+`pixi run scripts/experiment.sh run python/experiments/exploiter24.json`, then `report`
+(`runs/exp/exploiter24/report.md`, `report.json`, `report_curves.png`, `tournament.md` on the
+training machine). Three arms by three seeds, 10M steps each at `--parallel 4`, all warm-started
+from M22 `distill_v2` seed 1 (`runs/exp/transfer22/distill_v2/seed1/ckpt_final.pt`) with `ref`
+pinned in `anchor_checkpoints`. Wall time ~25.7 h (2026-12-02 21:53 to 12-03 23:37; ~6.1–6.5 h per
+run at 3–4 concurrent, 2.9 h for `no_warrior_ent02` seed 3 solo).
+
+| arm | overrides | question |
+| --- | --- | --- |
+| `turn_unshaped` | `anchor_checkpoints: [ref]` | does unmasked turn-GAE self-play without shaping match or beat M23 `revised`? |
+| `no_warrior` | `anchor_checkpoints: [ref]`, `mask_train_units: ["warrior"]`, `mask_rewards: ["park"]` | can a forced non-Warrior/non-Park specialist exploit `ref`? |
+| `no_warrior_ent02` | same as `no_warrior`, plus `ent_coef: 0.02` | does higher entropy prevent collapsing onto a single replacement unit? |
+
+### Primary metrics (8/9/10M mean) and 10M trajectory
+
+| arm | rush_e0 (seeds 1, 2, 3) | mean | sd | elo_vs_ref (seeds 1, 2, 3) | mean | sd | 10M elo_vs_ref (seeds 1, 2, 3) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `turn_unshaped` | 0.978, 0.982, 0.969 | 0.976 | 0.006 | -41.0, -93.1, -88.7 | -74.3 | 28.9 | -6.9, -56.1, -31.4 (mean -31.5) |
+| `no_warrior` | 0.923, 0.935, 0.916 | 0.925 | 0.010 | -256.8, -248.7, -286.8 | -264.1 | 20.1 | -200.2, -225.0, -257.6 (mean -227.6) |
+| `no_warrior_ent02` | 0.946, 0.932, 0.935 | 0.938 | 0.007 | -260.8, -337.3, -250.9 | -283.0 | 47.3 | -225.0, -315.3, -263.4 (mean -267.9) |
+
+`turn_unshaped` closes most of `ref`'s 10M head start across 8M→9M→10M (seed 1: `-77.7 → -38.4 → -6.9`,
+`98-102-0` at 10M; seed 2: `-96.2 → -127.0 → -56.1`, `84-116-0`; seed 3: `-153.4 → -81.4 → -31.4`,
+`91-109-0`), whereas `no_warrior` (`48-152`, `43-157`, `37-163` at 10M) and `no_warrior_ent02`
+(`43-157`, `28-172`, `36-164`) stay over 200 Elo behind.
+
+Welch (6 flagged): `no_warrior` and `no_warrior_ent02` are both significantly below `turn_unshaped`
+on both primary metrics (`rush_e0`: `-5.1` pp, `t = -7.69`, `p = 0.003`; `-3.8` pp, `t = -6.97`,
+`p = 0.002`; `elo_vs_ref`: `-189.8`, `t = -9.34`, `p = 0.001`; `-208.7`, `t = -6.52`, `p = 0.005`; all
+four survive a 6-test Bonferroni correction of `0.0083`, and paired t tests agree at `p = 0.002–0.020`).
+`no_warrior` vs `no_warrior_ent02` is not detected (`rush_e0` `+1.3` pp, `p = 0.139`; `elo_vs_ref`
+`-18.9`, `p = 0.574`). On exploratory suite conditions, the masked arms match `turn_unshaped` on
+`random_e0` (`1.000`), `economy_e0` (`0.998–0.999`), `economy_e20` (`0.999`), and `economy_fullobs`
+(`0.979–0.995` vs `0.988`), while dropping sharply on `rush_fullobs` (`0.731` and `0.811` vs `0.951`)
+and `rush_e0_sampled` (`0.908` and `0.896` vs `0.970`).
+
+Round robin of the final weights (exploratory): `ref` (`1608`) and `turn_unshaped` (`1606, 1586, 1567`;
+seed 1 scores `0.49` vs `ref`) sit cleanly above all six masked runs (`no_warrior` `1376, 1369, 1340`;
+`no_warrior_ent02` `1370, 1321, 1357`; scoring `0.14–0.24` vs `ref` and `0.15–0.27` vs
+`turn_unshaped`), followed by `rush` (`870`), `economy` (`530`), `random` (`0`). Seat 0 wins `57.1%`.
+
+| arm | parameters | training sps (seeds 1, 2, 3) | sps mean | mean episode length (last 20 updates) |
+| --- | --- | --- | --- | --- |
+| `turn_unshaped` | 515,046 | 461, 460, 462 | 461 | 302–433 actions |
+| `no_warrior` | 515,046 | 467, 495, 476 | 479 | 225–240 actions |
+| `no_warrior_ent02` | 515,046 | 476, 480, 1007 | 654 | 247–275 actions |
+
+(`no_warrior_ent02` seed 3 ran solo at `1007` sps after the other runs finished.)
+
+## Stage 2: `league24`
+
+`pixi run scripts/experiment.sh run python/experiments/league24.json`, then `report`
+(`runs/exp/league24/report.md`, `report.json`, `report_curves.png`, `tournament.md` on the training
+machine). Two arms by three seeds, 10M steps each at `--parallel 4`, all warm-started directly from
+`ref` (`runs/exp/selfplay23/revised/seed1/ckpt_final.pt`, so step 0 starts at `0` Elo vs `ref`). Wall
+time ~13.1 h (2026-12-03 23:37 to 12-04 12:45; ~6.2–6.5 h per run at 4 concurrent, ~4.0–4.1 h for
+`turn_unshaped_only` seeds 2–3 at 2 concurrent).
+
+| arm | overrides | question |
+| --- | --- | --- |
+| `league_anchors` | `anchor_checkpoints: [ref, exploiter24/no_warrior/seed1]` | does pinning the Rider-specialist exploiter alongside `ref` improve unmasked turn-GAE self-play? |
+| `turn_unshaped_only` | `anchor_checkpoints: [ref]` | control: unmasked turn-GAE self-play from `ref` with only `ref` pinned |
+
+### Primary metrics (8/9/10M mean) and 10M checkpoint surge
+
+| arm | rush_e0 (seeds 1, 2, 3) | mean | sd | elo_vs_ref (seeds 1, 2, 3) | mean | sd | 8M → 9M → 10M elo_vs_ref (means) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `league_anchors` | 0.978, 0.974, 0.982 | 0.978 | 0.004 | -0.0, -21.4, -4.6 | -8.7 | 11.3 | -41.2 → -23.4 → +38.5 (`+13.9, +34.9, +66.8`) |
+| `turn_unshaped_only` | 0.978, 0.982, 0.983 | 0.981 | 0.003 | 1.2, 1.2, 1.1 | 1.1 | 0.0 | -11.6 → +2.3 → +12.8 (`+13.9, -3.5, +27.9`) |
+
+Welch (2 flagged, `turn_unshaped_only` minus `league_anchors`): neither primary metric separates on
+the 8/9/10M mean (`rush_e0` `+0.3` pp, `t = +0.93`, `p = 0.409`; `elo_vs_ref` `+9.8`, `t = +1.51`,
+`df = 2.0`, `p = 0.271`; paired `p = 0.362` and `0.271`), and all other suite conditions are within
+`0.7` pp (`random_e0` `1.000`, `economy` `0.997–0.999`, `rush_e20` `0.993–0.996`, `rush_fullobs`
+`0.971–0.978`, `rush_e0_sampled` `0.964–0.971`). However, `league_anchors` has a pronounced
+late-training surge: across 8M→9M→10M, seed 1 climbs `-17.4 → +3.5 → +13.9` (`104-96-0`, `52.0%`),
+seed 2 climbs `-88.7 → -10.4 → +34.9` (`110-90-0`, `55.0%`), and seed 3 climbs
+`-17.4 → -63.2 → +66.8` (`119-81-0`, `59.5%`), putting every seed positive vs `ref` at 10M.
+
+Round robin of the final weights (exploratory): `league_anchors` seeds 2 and 3 take 1st and 2nd
+(`1601`, `1596`, scoring `0.55` and `0.59` against `ref`), `turn_unshaped_only` seeds 3 and 1 take
+3rd and 4th (`1585`, `1582`), `league_anchors` seed 1 is 5th (`1568`), `ref` (`1561`) and
+`turn_unshaped_only` seed 2 (`1561`) tie for 6th–7th, followed by `rush` (`855`), `economy` (`556`),
+`random` (`0`). Seat 0 wins `57.1%`.
+
+| arm | parameters | training sps (seeds 1, 2, 3) | sps mean | mean episode length (last 20 updates) |
+| --- | --- | --- | --- | --- |
+| `league_anchors` | 515,046 | 461, 470, 463 | 464 | 349–377 actions |
+| `turn_unshaped_only` | 515,046 | 487, 749, 771 | 669 | 332–363 actions |
+
+## Per-game telemetry & v2 counterfactual (`runs/exp/telemetry_m24/`)
+
+All 7 runs evaluated at `9998336` (10M) greedy: 6 mirror runs (100 seeds = 200 player-games; CF 100
+seeds side-swapped = 200 games) plus `exp24_no_warrior_vs_revised` (200 cross-play games of
+`no_warrior` seed 1 vs `ref`).
+
+| run | mean turn | `warrior` / `rider` /g | `sword` / `cat` / `knight` | `smith` / `math` % | `roads` / `free_sp` % | `build_road` /g (`max conn`) | `forge` / `saw` % | `work` / `expl` /g | `park` / `super_unit` /g | CF `full_v2` vs `v1_only` / match |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `exp24_turn_unshaped` s1 | 21.2 | 42.2 / 3.23 | 0.005 / 0.00 / 0.00 | 34.5 / 7.5 | 1.5 / 0.0 | 0.25 (0.01) | 31.5 / 7.0 | 3.67 / 0.10 | 0.64 / 0.00 | +110.8 Elo (`131-69`, 65.5%) |
+| `exp24_no_warrior` s1 | 14.5 | 0.0 / 23.05 | 0.01 / 0.00 / 0.00 | 1.5 / 0.5 | 0.0 / 0.0 | 0.00 (0.00) | 1.5 / 0.0 | 1.39 / 0.97 | 0.00 / 0.08 | +66.5 Elo (`119-81`, 59.5%) |
+| `exp24_no_warrior_ent02` s1 | 13.4 | 0.0 / 19.10 | 0.005 / 0.00 / 0.00 | 1.0 / 0.0 | 0.0 / 0.0 | 0.00 (0.00) | 0.5 / 0.0 | 1.97 / 0.28 | 0.00 / 0.005 | +27.7 Elo (`108-92`, 54.0%) |
+| `exp24_no_warrior` vs `revised` | 14.0 | 0.0 / 20.82 | 0.00 / 0.00 / 0.00 | 0.0 / 0.0 | 0.0 / 0.0 | 0.00 (0.00) | 0.0 / 0.0 | 1.12 / 0.83 | 0.00 / 0.00 | vs `ref`: `48-152` (24.0%) |
+| `lg24_league_anchors` s2 | 18.6 | 36.2 / 0.09 | 0.00 / 0.00 / 0.00 | 8.0 / 0.5 | 29.0 / 0.0 | 9.80 (0.89) | 6.5 / 0.0 | 3.76 / 0.02 | 0.40 / 0.00 | +41.7 Elo (`112-88`, 56.0%) |
+| `lg24_league_anchors` s3 | 18.9 | 37.8 / 0.16 | 0.00 / 0.00 / 0.00 | 4.5 / 7.0 | 14.5 / 0.0 | 4.15 (0.24) | 4.5 / 6.5 | 3.87 / 0.005 | 0.36 / 0.035 | +31.2 Elo (`109-91`, 54.5%) |
+| `lg24_turn_unshaped_only` s3 | 18.0 | 35.2 / 0.02 | 0.00 / 0.00 / 0.00 | 4.5 / 9.0 | 6.0 / 0.0 | 0.95 (0.03) | 4.0 / 0.0 | 3.87 / 0.00 | 0.12 / 0.00 | +38.2 Elo (`111-89`, 55.5%) |
+
+## What we learned
+
+- **Masking Warriors collapses immediately onto Riders, not tier-2/3 tech.** In both `no_warrior` and
+  `no_warrior_ent02`, `riding` is researched in `100.0%` of games at mean turn `1.1`, `19–23`
+  Riders/game are trained from turn `2.1`, and `Swordsman`/`Catapult`/`Knight`/`free_spirit` remain
+  at `0.00–0.01`. With a 3-star, 2-move unit one tech away, forbidding Warriors replaces one early-rush
+  unit with a slightly more expensive early-rush unit that loses ~200 Elo to `ref` (`48-152`, `24.0%`
+  in cross-play) and collapses on `rush_fullobs` (`0.731–0.811`). Doubling entropy (`ent_coef = 0.02`)
+  changes neither the Rider collapse nor performance.
+- **Pinning the Rider exploiter (`league_anchors`) teaches Roads—and wins late.** Even though
+  `no_warrior` loses head-to-head to `ref`, forcing `league_anchors` to face it as a pinned anchor
+  drives `roads` adoption up to **29.0%** (turn `16.8`) in seed 2 and **14.5%** (turn `22.6`) in
+  seed 3 (vs `6.0%` at turn `26.8` in `turn_unshaped_only` seed 3 and `1–6%` at turn `25–28` in M23
+  `revised`). Seed 2 lays **9.80 roads/game** (`3.91%` of all actions, `0.89` max connected cities,
+  winning `96.6%` of games where it researches `roads` vs `31.0%` without); seed 3 lays **4.15
+  roads/game** (`0.24` max connected cities) and unlocks `trade` (`2.0%`) and its first `market`
+  (`0.5%`). That road-network edge shows up at 10M, where all three `league_anchors` seeds beat `ref`
+  (`+13.9`, `+34.9`, `+66.8` Elo) and take #1 and #2 in the round robin.
+- **Turn-boundary GAE (`discount_mode="turn"`) preserves v2 economy without shaping, but does not
+  unlock Knights, Catapults, Swordsmen, or Giants.** Unshaped `turn_unshaped` reaches parity with
+  shaping-annealed `revised` (`1606` vs `1608`, `-6.9` Elo at 10M for seed 1) with the strongest v2
+  counterfactual in self-play (**+110.8 Elo**, `31.5%` Forges, `7.0%` Sawmills, `8.5%` Windmills,
+  `92.5%` Gate of Power, `29.5%` Park of Fortune). Yet across all 7 M24 runs, `free_spirit` is `0.0%`,
+  `chivalry` is `0.0%`, `knight` is `0.00/g`, `catapult` is `0.00/g`, `swordsman` is `0.00–0.01/g`,
+  and `super_unit` rewards remain near zero (`0.00–0.08/g`). Turn-GAE credit assignment
+  combined with a Rider-heavy anchor unlocked mid-game **Roads**, leaving tier-2/3 combat units and
+  Giants unexplored because early Warrior/Rider pressure already dominates 11x11 maps before tier-3
+  investment pays off.
